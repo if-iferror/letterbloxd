@@ -4260,11 +4260,13 @@
     const F = buildFacts(), i = F && F.idx.get(slug);
     const names = (g) => (i != null && g && g.per[i] ? g.per[i].map((n) => g.names[n]) : []);
     const chips = [...(det.minis || []).map((t) => ["", t]), ...names(F && F.tags).slice(0, 6).map((t) => ["-tag", t]), ...names(F && F.origin).slice(0, 2).map((t) => ["-where", t])];
-    const sim = (det.similar || []).slice(0, 6);
+    // (for many films Letterboxd lists none: then the store's own closest, once its page is read)
+    let sim = (det.similar || []).slice(0, 6), head = "Similar on Letterboxd";
+    if (!sim.length && ui.film.det && i != null) { sim = neighbours(i, []).map(([j]) => F.cat.films[j]).filter(([s]) => lib.place.has(s)).slice(0, 6); head = "Closest in the store"; }
     return (
       (chips.length ? `<p class="lbs-fchips">${chips.map(([c, t]) => `<span class="${c}">${esc(t)}</span>`).join("")}</p>` : "") +
       (sim.length
-        ? `<div class="lbs-sim"><h4>Similar on Letterboxd</h4><div>${sim.map(([s, n]) => {
+        ? `<div class="lbs-sim"><h4>${head}</h4><div>${sim.map(([s, n]) => {
             const at = lib.place.get(s), p = at ? pathOf(at) : null;
             return `<button type="button" class="lbs-sim-film" data-act="f-similar" data-slug="${esc(s)}" data-name="${esc(n)}" title="${esc(n)} · ${p ? esc(p.join(" › ")) : "not in the store"}"><img data-poster="${esc(s)}" alt=""><small>${p ? esc(shortPath(at).split(" › ").pop()) : "–"}</small></button>`;
           }).join("")}</div></div>`
@@ -5476,8 +5478,10 @@
       lang = { keys, names, per };
       primary = true;
     } else lang = multi("language/");
-    // Letterboxd's own Short and TV marks (its "show only shorts / TV" filters)
-    const short = (C.lists.get("type/short") || {}).set || null, tv = (C.lists.get("type/tv") || {}).set || null;
+    // Letterboxd's own Short and TV marks (its "show only shorts / TV" filters);
+    // a short is also any film of 40 minutes or less (the Academy's line)
+    const short = new Set((C.lists.get("type/short") || {}).set || []), tv = (C.lists.get("type/tv") || {}).set || null;
+    if (C.info) C.info.forEach((x, i) => { if (x && x[1] > 0 && x[1] <= 40) short.add(i); });
     // Letterboxd's themes (broad) and mini-themes (narrow, e.g. biopics, heists).
     const theme = multi("theme/"), mini = multi("mini-theme/");
     let studio = null;
@@ -5643,7 +5647,7 @@
       for (let b = 0, g = F.genre[i]; g; b++, g >>>= 1) if (g & 1) fn(base[7] + b, 7);
       const l = C.info && C.info[i] && (C.info[i][2] || C.info[i][3]);
       if (l) fn(base[8] + langs.get(l), 8);
-      if (F.short && F.short.has(i)) fn(base[9], 9);
+      if (F.short.has(i)) fn(base[9], 9);
       if (F.tv && F.tv.has(i)) fn(base[9] + 1, 9);
       if (!y || y > thisYear) fn(base[9] + 2, 9);
     };
@@ -5684,11 +5688,14 @@
     const X = nearIndex();
     if (!X) return [];
     const { at, post, w, norm, sc } = X, touched = [];
+    // Things most films have (English, Drama, the 2010s) can't tell films
+    // apart: left out, unless they're nearly all a film has.
+    const common = (f) => at[f + 1] - at[f] > 6000, few = [...q.keys()].filter((f) => !common(f)).length < 4;
     let qn = 0;
     for (const [f, m] of q) {
       const ww = w[f] * w[f] * m;
       qn += ww * m;
-      if (at[f + 1] - at[f] > 6000) continue; // too common to tell films apart
+      if (!few && common(f)) continue;
       for (let p = at[f]; p < at[f + 1]; p++) { const j = post[p]; if (!sc[j]) touched.push(j); sc[j] += ww; }
     }
     qn = Math.sqrt(qn) || 1;
@@ -5709,9 +5716,9 @@
     const en = F.lang.keys.findIndex((k) => k === "en" || k === "english");
     const bit = (g) => 1 << GENRES.findIndex(([x]) => x === g), DOC = bit("documentary"), ANIM = bit("animation");
     const of = (i) => { // [known, has] bit masks
-      const y = yearOf(C.films[i][1]), l = F.lang.per[i], rt = F.runtime ? F.runtime(i) : 0;
+      const y = yearOf(C.films[i][1]), l = F.lang.per[i];
       let k = 0, h = 0;
-      [[l && l.length && en >= 0, l && !l.includes(en)], [F.short || rt, F.short ? F.short.has(i) : rt < 40], [F.tv, F.tv && F.tv.has(i)],
+      [[l && l.length && en >= 0, l && !l.includes(en)], [1, F.short.has(i)], [F.tv, F.tv && F.tv.has(i)],
         [1, F.genre[i] & DOC], [1, F.genre[i] & ANIM], [y, y < 1960], [1, !y || y > thisYear]]
         .forEach(([kn, hv], t) => { if (kn) { k |= 1 << t; if (hv) h |= 1 << t; } });
       return [k, h];
@@ -5732,18 +5739,22 @@
   }
   // a folder, its category and its genre
   const upFrom = (sub) => { const c = lib.subs.get(sub)?.cat; return [sub, c, c && lib.cats.get(c)?.genre].filter(Boolean); };
-  // 1, less for each near-rule the film breaks (the folder's own, or, with too
-  // few films to tell, its category's or genre's)
-  function traitFit(sub, i) {
+  // How a film stands with a folder's near-rules (the folder's own, or, with
+  // too few films to tell, its category's or genre's): [rules it breaks,
+  // rules it shares (it's a short, and nearly all in here are)].
+  function traitRules(sub, i) {
     const T = i != null && houseTraits(), up = T ? upFrom(sub).map((id) => T.per.get(id)).filter(Boolean) : [];
-    if (!up.length) return 1;
+    let broken = 0, kept = 0;
+    if (!up.length) return [0, 0];
     const [k, h] = T.of(i);
-    let m = 1;
     for (let t = 0; t < 7; t++) {
       const e = (k >> t) & 1 && up.find((x) => x.known[t] >= 15);
-      if (e) { const s = e.has[t] / e.known[t]; if ((h >> t) & 1 ? s <= 0.08 : s >= 0.92) m *= 0.15; }
+      if (!e) continue;
+      const s = e.has[t] / e.known[t], has = (h >> t) & 1;
+      if (has ? s <= 0.08 : s >= 0.92) broken++;
+      else if (has && s >= 0.92) kept++;
     }
-    return m;
+    return [broken, kept];
   }
   // Where a film might go: [{ id, score, like: [titles] }], best first. The
   // films Letterboxd calls similar count most; then the closest catalogue
@@ -5782,8 +5793,10 @@
         vote(sub, sim * (H.place[s2] ? 1.3 : 1), titleOf(X.C.films[j][1]));
       }
     }
+    // Nothing like it filed yet: where the house's rules send it (its shorts to Shorts, say).
+    if (!votes.size && i != null) for (const g of lib.genres.keys()) if (g !== UNCAT && traitRules(landingSub(g), i)[1]) vote(landingSub(g), 0.05);
     // (a big folder gets votes just by being big)
-    for (const e of votes.values()) e.score *= traitFit(e.id, i) / Math.pow(Math.max(1, (lib.inSub.get(e.id) || []).length), 0.2);
+    for (const e of votes.values()) e.score *= 0.15 ** traitRules(e.id, i)[0] / Math.pow(Math.max(1, (lib.inSub.get(e.id) || []).length), 0.2);
     const list = [...votes.values()].sort((a, b) => b.score - a.score);
     memo.set(key, list);
     return list;
@@ -5831,10 +5844,10 @@
         const gm = i != null ? F.genre[i] : 0;
         const type = [];
         const rt = i != null && F.runtime ? F.runtime(i) : 0;
-        const isShort = i != null && (F.short ? F.short.has(i) : rt > 0 && rt < 40);
+        const isShort = i != null && F.short.has(i);
         const isTv = i != null && ((F.tv && F.tv.has(i)) || !!(gm & gBit["tv-movie"]) || !!(F.cat.info && F.cat.info[i] && F.cat.info[i][5]));
         if (isShort) type.push("short");
-        else if (i != null && !isTv && (F.short || rt)) type.push("feature");
+        else if (i != null && !isTv && (F.short.size || rt)) type.push("feature");
         if (gm & gBit.documentary) type.push("doc");
         if (isTv) type.push("tv");
         if (gm & gBit.animation) type.push("anim");
@@ -5906,7 +5919,7 @@
     else gs.push({ id: "tag", label: "Tags", vals: [], note: "Tags need TMDB keywords (Catalogue builder › Read TMDB keywords)" });
     if (F && F.theme && F.theme.keys.length) gs.push({ id: "theme", label: "Theme", vals: tagVals(F.theme), many: true, clip: 2, find: "theme" });
     if (F && F.mini && F.mini.keys.length) gs.push({ id: "mini", label: "Mini-theme", vals: tagVals(F.mini), many: true, clip: 2, find: "mini-theme (try biopic, heist, zombies…)" });
-    gs.push({ id: "type", label: "Type", vals: LV_TYPES, note: F && (F.short || F.runtime) ? "" : "Feature and Short need film details (Catalogue builder › Film details)" });
+    gs.push({ id: "type", label: "Type", vals: LV_TYPES, note: F && (F.short.size || F.runtime) ? "" : "Feature and Short need film details (Catalogue builder › Film details)" });
     const decs = [];
     for (let d = 1890; d <= 2020; d += 10) decs.push([`${d}s`, `${d}s`]);
     gs.push({ id: "decade", label: "Decade", vals: decs, years: true });
