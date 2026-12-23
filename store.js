@@ -481,7 +481,6 @@
   };
   // grab: "one" moves a single piece; "group" moves every piece of that section, keeping its shape.
   const edit = { on: false, sel: null, renaming: null, deleting: null, undo: [], grab: "one" };
-  const isFixed = (id) => !id || lib.genres.has(id) || id === UNCAT_CAT || /\/general$/.test(id);
   const slugify = (name) => name.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "folder";
   function freshId(base) {
     let id = base;
@@ -901,15 +900,6 @@
     if (p.genre) return `${p.genre}/rest/general`;
     return null;
   }
-  // Films inside any folder (and the folders in it), A-Z.
-  const withNiches = (sid) => [sid, ...((lib.subs.get(sid) || {}).niches || [])];
-  function filmsIn(id) {
-    const p = partsOf(id);
-    if (p.niche) return lib.inSub.get(p.niche) || [];
-    if (p.sub) return withNiches(p.sub).flatMap((x) => lib.inSub.get(x) || []).sort(byTitle);
-    const subsOf = (p.cat ? lib.cats.get(p.cat).subs : (lib.genres.get(p.genre)?.cats || []).flatMap((c) => lib.cats.get(c).subs)).flatMap(withNiches);
-    return subsOf.flatMap((s) => lib.inSub.get(s) || []).sort(byTitle);
-  }
 
   /* ---------------- posters ---------------- */
 
@@ -937,18 +927,6 @@
 
   const EMPTY = "https://s.ltrbxd.com/static/img/empty-poster-150-DtnLDE3k.png";
 
-  function makeWatcher(scroller, margin) {
-    return "IntersectionObserver" in window
-      ? new IntersectionObserver((entries, obs) => {
-          for (const e of entries) {
-            if (!e.isIntersecting) continue;
-            obs.unobserve(e.target);
-            fillPoster(e.target);
-          }
-        }, { root: scroller, rootMargin: margin })
-      : null;
-  }
-  let rowIo = null; // thumbnails in the desk
 
   /* Posters load with CORS (Letterboxd's image server allows it) so the
    * canvases they're drawn on stay readable: the eyedropper needs that. If a
@@ -962,22 +940,6 @@
     }, { once: true });
     im.src = src;
   }
-  function fillPoster(el) {
-    const img = el.querySelector("img");
-    posterFor(el.dataset.slug)
-      .then(([one, two]) => {
-        img.crossOrigin = "anonymous";
-        img.srcset = `${one} 1x, ${two} 2x`;
-        corsSrc(img, one);
-        el.classList.add("lbs-loaded");
-      })
-      .catch(() => el.classList.add("lbs-noposter"));
-  }
-  const imgAttrs = (slug) => {
-    const c = posterCache.get(slug);
-    return c ? `crossorigin="anonymous" src="${esc(c[0])}" srcset="${esc(c[0])} 1x, ${esc(c[1])} 2x"` : `src="${EMPTY}"`;
-  };
-
 
   /* ---------------- the store ---------------- */
 
@@ -1046,10 +1008,6 @@
         if (fro) return openFranchiseById(fro.dataset.slug.slice(3));
         const lf = e.target.closest(".lbs-lib-film, .lbs-lv-row");
         if (lf) return openFilm(lf.dataset.slug, lf.dataset.name);
-        const row = edit.on && e.target.closest(".lbs-folder");
-        if (!row || isFixed(row.dataset.id)) return;
-        edit.renaming = row.dataset.id;
-        renderFolders();
       });
     }
     document.documentElement.classList.add("lbs-open");
@@ -1098,17 +1056,14 @@
       if (ONE_STORE && !BUILD_TAB && mineReady && houseLocal && !houseLocal.sweptGeneral) setTimeout(() => { try { sweepGeneral(); } catch (err) { console.warn("sweepGeneral", err); } }, 0);
       root.classList.add("lbs-desk-only");
       root.classList.toggle("lbs-browsing", !edit.on);
-      if (!edit.on) desk.mode = "store";
       hall.innerHTML = deskHTML();
       // Library, search and settings live in the top bar, to give the wall
       // and the Library the whole height below it.
       const fnd = $(".lbs-hall > .lbs-find", root), topbar = $(".lbs-top", root);
       if (fnd && topbar) { fnd.classList.add("-intop"); topbar.insertBefore(fnd, $(".lbs-edit-toggle", topbar) || $(".lbs-close", topbar)); }
-      desk.open = true;
-      if (desk.folder === undefined) desk.folder = STOCKED;
-      $(".lbs-drawer", root).hidden = false;
       renderDesk();
-      $(".lbs-fq", root)?.focus();
+      // what the details' suggestions need, made while you look around (once)
+      if (catalogue && !nearIx) (window.requestIdleCallback || setTimeout)(() => { try { nearIndex(); } catch {} }, { timeout: 5000 });
       return;
     }
 
@@ -1134,34 +1089,12 @@
 
 
 
-  /* ---------------- the sorting desk ---------------- */
-
-  const desk = {
-    open: false,
-    mode: "store", // left side: "store" (the wall) or "list" (the folders)
-    folder: STOCKED, // the open folder (null = all genres)
-    scope: "folder", // left search: "folder" or "all"
-    q: "", // left search text
-    fq: "", // folder search text
-    shown: 150, // rows listed on the left
-    selected: new Set(),
-    anchor: null, // for shift-click ranges
-    moving: null, // films waiting for a "Move to…" destination
-    adding: null, // { level: "cat"|"sub"|"genre", parent }
-    results: null, // "All of Letterboxd" results
-  };
+  /* ---------------- the hall ---------------- */
 
   function deskHTML() {
     return (
-      `<section class="lbs-drawer" aria-label="Sorting desk" hidden>` +
+      `<section class="lbs-drawer" aria-label="The store">` +
       `<div class="lbs-films">` +
-      `<div class="lbs-films-top">` +
-      `<div class="lbs-mode" role="group" aria-label="Show"><button type="button" data-mode="store">Wall</button><button type="button" data-mode="list">Folders</button></div>` +
-      `<label class="lbs-search">${ICON_SEARCH}<input type="search" class="lbs-fq" placeholder="Search films" autocomplete="off"></label>` +
-      `<div class="lbs-scope" role="group" aria-label="Search in"><button type="button" data-scope="folder">This folder</button><button type="button" data-scope="all">All of Letterboxd</button></div>` +
-      `</div>` +
-      `<div class="lbs-where"></div>` +
-      `<div class="lbs-moving" hidden></div>` +
       `<div class="lbs-stage" hidden>` +
       `<div class="lbs-stage-top"><div class="lbs-stage-path"></div>` +
       `<div class="lbs-zoom"><button type="button" data-act="zoom-out" aria-label="Zoom out">−</button><button type="button" data-act="zoom-in" aria-label="Zoom in">+</button></div></div>` +
@@ -1170,7 +1103,6 @@
       `<div class="lbs-logopick" hidden></div><div class="lbs-logobuild" hidden></div><div class="lbs-logobuild lbs-catbuild" hidden></div>` +
       `<p class="lbs-credit" hidden>Title logos from <a href="https://www.themoviedb.org/" target="_blank" rel="noopener">TMDB</a>. This product uses the TMDB API but is not endorsed or certified by TMDB.</p>` +
       `</div>` +
-      `<ul class="lbs-rows" role="listbox" aria-multiselectable="true"></ul>` +
       `</div>` +
       `<div class="lbs-folders lbs-inv">` +
       `<div class="lbs-editbar" hidden></div>` +
@@ -1181,9 +1113,8 @@
       `<div class="lbs-find">` +
       `<button type="button" class="lbs-lib-btn" data-act="lib" aria-label="Library: every folder and film">${ICON_FOLDER}<span>Library</span></button>` +
       `<div class="lbs-find-box">${ICON_SEARCH}<input type="search" class="lbs-find-q" placeholder="Find a movie, person or studio" autocomplete="off" spellcheck="false">` +
-      `<button type="button" class="lbs-find-type" data-act="find-type" aria-haspopup="menu" aria-label="Search for">Movie<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>` +
+      `</div>` +
       `<button type="button" class="lbs-gear" data-act="settings" aria-haspopup="menu" aria-label="Settings" title="Settings">${ICON_GEAR}</button>` +
-      `<ul class="lbs-find-types lbs-menu" role="menu" hidden><li><button type="button" data-act="find-as" data-v="film" class="-on">Movie</button></li><li><button type="button" disabled>People &amp; studios <em>just type a name</em></button></li></ul>` +
       `<div class="lbs-settings lbs-menu" role="menu" hidden></div>` +
       `<ul class="lbs-find-list" hidden></ul><div class="lbs-card" hidden></div></div>` +
       `<div class="lbs-pocket" hidden></div>` +
@@ -1192,214 +1123,23 @@
       `<div class="lbs-ask" hidden></div>` +
       `<div class="lbs-deskbar">` +
       `<button type="button" class="lbs-pocket-tab" data-act="pocket">${ICON_UP}<span>Inventory</span><em></em></button>` +
-      `<button type="button" class="lbs-desk-toggle" data-act="desk">${ICON_UP}<span>Sorting desk</span></button>` +
-      `<div class="lbs-deskbar-path"></div>` +
-      `<div class="lbs-view" role="group" aria-label="Whose shelves"${ONE_STORE ? " hidden" : ""}><button type="button" data-view="community">Community</button><button type="button" data-view="mine">Mine <span></span></button></div>` +
       `</div>` +
       `<div class="lbs-toast" role="status" hidden></div>`
     );
   }
 
-  function setDesk(open) {
-    desk.open = open;
-    const d = $(".lbs-drawer", root);
-    if (!d) return;
-    root.classList.toggle("lbs-desk-open", open);
-    if (open) {
-      d.hidden = false;
-      if (!desk.folder) {
-        desk.folder = STOCKED;
-      }
-      renderDesk();
-    } else {
-      d.hidden = true;
-      desk.moving = null;
-      renderDesk();
-    }
-  }
-
-  const pathHTML = (id, act) =>
-    pathOf(id)
-      .map((n, k, all) => {
-        const p = partsOf(id);
-        const target = [p.genre, p.cat, p.sub][k];
-        return `<button type="button" class="lbs-crumb" data-act="${act}" data-id="${esc(target)}" data-drop="${esc(target)}">${esc(n)}</button>${k < all.length - 1 ? '<i aria-hidden="true">›</i>' : ""}`;
-      })
-      .join("");
-
-  function renderDeskBar() {
-    const bar = $(".lbs-deskbar-path", root);
-    if (!bar) return;
-    const here = desk.open ? desk.folder : null;
-    bar.innerHTML = here
-      ? `${pathHTML(here, "open")}<span class="lbs-hint">${desk.open ? "" : "· drag any film here to re-file it"}</span>`
-      : `<span class="lbs-hint">Drag any film here to re-file it</span>`;
-    const n = Object.keys(mine.place).length;
-    root.querySelectorAll(".lbs-view button").forEach((b) => b.classList.toggle("-on", b.dataset.view === mine.view));
-    const badge = $(".lbs-view [data-view=mine] span", root);
-    if (badge) badge.textContent = n ? fmt(n) : "";
-    $(".lbs-desk-toggle", root)?.classList.toggle("-open", desk.open);
-  }
-
+  // The wall, and around it the Library, inventory and (Dev mode) the tray.
   function renderDesk() {
-    renderDeskBar();
-    if (!desk.open) return;
-    renderFilms();
+    showStage();
     renderFolders();
   }
 
-  // Left: films.
-  let searchTimer = 0;
-  let searchSeq = 0;
-  function renderFilms() {
-    const where = $(".lbs-where", root);
-    const list = $(".lbs-rows", root);
-    root.querySelectorAll(".lbs-scope button").forEach((b) => b.classList.toggle("-on", b.dataset.scope === desk.scope));
-    const field = $(".lbs-fq", root);
-    if (field && field.value !== desk.q) field.value = desk.q;
-    field.placeholder = desk.scope === "all" ? "Search all of Letterboxd" : desk.mode === "list" && !partsOf(desk.folder).sub ? `Search folders${desk.folder ? ` in ${nameOf(desk.folder)}` : ""}` : `Search ${nameOf(desk.folder) || "films"}`;
-
-    const moving = $(".lbs-moving", root);
-    moving.hidden = !desk.moving;
-    if (desk.moving) {
-      const n = desk.moving.length;
-      moving.innerHTML = `Moving <b>${n === 1 ? esc(titleOf(desk.moving[0][1])) : `${n} films`}</b>. Open a folder, then <b>Move here</b>. <button type="button" data-act="cancel-move">Cancel</button>`;
-    }
-
-    root.querySelectorAll(".lbs-mode button").forEach((b) => b.classList.toggle("-on", b.dataset.mode === desk.mode));
-    const storeMode = desk.mode === "store";
-    where.hidden = list.hidden = storeMode;
-    $(".lbs-stage", root).hidden = !storeMode;
-    if (storeMode) return showStage();
-
-    // Folders: a folder that holds folders shows those; a subcategory shows its films.
-    const here = partsOf(desk.folder);
-    if (desk.scope !== "all" && !here.sub) return renderBrowser(where, list);
-
-    let films;
-    if (desk.scope === "all") {
-      where.innerHTML = desk.q.trim().length < 2 ? `<span>Type a title to search every film on Letterboxd.</span>` : desk.results ? `<span>${fmt(desk.results.length)} matches on Letterboxd</span>` : `<span>Searching…</span>`;
-      films = desk.results || [];
-    } else {
-      const all = filmsIn(desk.folder);
-      const q = desk.q.trim().toLowerCase();
-      films = q ? all.filter(([, name]) => name.toLowerCase().includes(q)) : all;
-      where.innerHTML = `${crumbsHTML()}<span>· ${plural(films.length, "film")}${q ? " match" : ""}</span>`;
-    }
-
-    if (rowIo) rowIo.disconnect();
-    rowIo = makeWatcher(list, "300px 0px");
-    const show = films.slice(0, desk.shown);
-    list.innerHTML =
-      show
-        .map(([slug, name]) => {
-          const at = lib.place.get(slug);
-          const loc = at ? pathOf(at).join(" › ") : "Not in the store yet";
-          const own = mine.place[slug] ? `<em title="You filed this one">you</em>` : "";
-          return (
-            `<li class="lbs-row${desk.selected.has(slug) ? " -sel" : ""}${posterCache.has(slug) ? " lbs-loaded" : ""}" data-slug="${esc(slug)}" data-name="${esc(name)}" data-dnd="film" role="option" aria-selected="${desk.selected.has(slug)}">` +
-            `<img ${imgAttrs(slug)} alt="" width="30" height="45" draggable="false">` +
-            `<div class="lbs-row-text"><b>${esc(titleOf(name))}</b> <span>${yearOf(name) || ""}</span><small>${own}${esc(loc)}</small></div>` +
-            `<a class="lbs-row-open" href="/film/${esc(slug)}/" title="Open on Letterboxd" draggable="false">↗</a>` +
-            `</li>`
-          );
-        })
-        .join("") +
-      (films.length > show.length ? `<li class="lbs-rows-more"><button type="button" data-act="more">Show more <span>${fmt(films.length - show.length)} left</span></button></li>` : "") +
-      (!films.length && desk.scope === "folder" ? `<li class="lbs-rows-empty">${desk.q ? "No films here match." : "Empty. Drag films in from anywhere."}</li>` : "");
-    list.querySelectorAll(".lbs-row:not(.lbs-loaded)").forEach((li) => (rowIo ? rowIo.observe(li) : fillPoster(li)));
-  }
-
-  function searchAll() {
-    clearTimeout(searchTimer);
-    const q = desk.q.trim();
-    desk.results = null;
-    if (q.length < 2) return renderFilms();
-    renderFilms();
-    const seq = ++searchSeq;
-    searchTimer = setTimeout(async () => {
-      try {
-        const res = await fetch(`/s/autocompletefilm?q=${encodeURIComponent(q)}&limit=30`, { credentials: "include" });
-        const j = await res.json();
-        if (seq !== searchSeq) return;
-        desk.results = (j.data || []).map((f) => [f.slug || String(f.url || "").split("/").filter(Boolean).pop(), `${f.name}${f.releaseYear ? ` (${f.releaseYear})` : ""}`]).filter(([s]) => s);
-      } catch {
-        desk.results = [];
-      }
-      if (seq === searchSeq) renderFilms();
-    }, 220);
-  }
-
-  const crumbsHTML = () =>
-    `<button type="button" class="lbs-up" data-act="up" aria-label="Up one level"${desk.folder ? "" : " disabled"}>${ICON_UP}</button>` +
-    `<button type="button" class="lbs-crumb" data-act="open" data-id="" data-drop="">All genres</button>` +
-    (desk.folder ? `<i aria-hidden="true">›</i>${pathHTML(desk.folder, "open")}` : "");
-
-  // A folder row (with the editing tools in edit mode).
-  function folderRow(id) {
-    const o = lib.cats.get(id) || lib.subs.get(id);
-    if (edit.on && edit.renaming === id) return `<li class="lbs-adding"><input type="text" class="lbs-rename" maxlength="40" value="${esc(nameOf(id))}"></li>`;
-    if (edit.on && edit.deleting === id) {
-      const n = lib.count.get(id) || 0;
-      return `<li class="lbs-confirm">Delete <b>${esc(nameOf(id))}</b>?${n ? ` Its ${plural(n, "film")} go to ${lib.cats.has(id) ? "Uncategorized" : "General"}.` : ""} <button type="button" data-act="del-yes" data-id="${esc(id)}">Delete</button><button type="button" data-act="del-no">Keep</button></li>`;
-    }
-    const tools = !edit.on || lib.genres.has(id) ? "" :
-      `<span class="lbs-tools">` +
-      (o && o.own ? `<button type="button" data-act="approve" data-id="${esc(id)}" title="Approve: add to the house plan">✓</button>` : "") +
-      (isFixed(id) ? "" : `<button type="button" data-act="rename" data-id="${esc(id)}" title="Rename">✎</button><button type="button" data-act="del" data-id="${esc(id)}" title="Delete">✕</button>`) +
-      `</span>`;
-    const kids = lib.genres.has(id) || lib.cats.has(id);
-    const own = o && o.own ? `<em class="lbs-proposed" title="Only you can see this until a moderator approves it">proposed</em>` : "";
-    const move = desk.moving ? `<button type="button" class="lbs-move-here" data-act="move-here" data-id="${esc(id)}">Move here</button>` : "";
-    return (
-      `<li class="lbs-folder${edit.on && edit.sel === id ? " -editsel" : ""}" data-act="open" data-id="${esc(id)}" data-drop="${esc(id)}"${edit.on && !lib.genres.has(id) ? ' data-dnd="folder"' : ""}>` +
-      `${ICON_FOLDER}<span class="lbs-folder-name">${esc(nameOf(id))}</span>${own}<span class="lbs-n">${fmt(lib.count.get(id) || 0)}</span>${tools}${kids ? '<i class="lbs-chev" aria-hidden="true">›</i>' : ""}${move}</li>`
-    );
-  }
-
-  // The folders view: the open folder's folders, like a file browser.
-  function renderBrowser(where, list) {
-    const p = partsOf(desk.folder);
-    const q = desk.q.trim().toLowerCase();
-    let ids, adder = "";
-    if (q) {
-      // Search: folders anywhere below this one.
-      const under = (id) => !desk.folder || id === desk.folder || id.startsWith(desk.folder + "/") || partsOf(id).genre === desk.folder || partsOf(id).cat === desk.folder;
-      ids = [...lib.cats.keys(), ...lib.subs.keys(), ...lib.genres.keys()].filter((id) => under(id) && nameOf(id).toLowerCase().includes(q)).slice(0, 120);
-      where.innerHTML = `${crumbsHTML()}<span>· ${plural(ids.length, "folder")} match</span>`;
-    } else {
-      ids = !desk.folder ? [...lib.genres.keys()] : p.cat ? lib.cats.get(p.cat)?.subs || [] : lib.genres.get(p.genre)?.cats || [];
-      const level = !desk.folder ? null : p.cat ? "sub" : "cat";
-      if (level) {
-        adder =
-          desk.adding && desk.adding.level === level && desk.adding.parent === desk.folder
-            ? `<li class="lbs-adding"><input type="text" class="lbs-new" maxlength="40" placeholder="${level === "cat" ? "New category" : "New subcategory"}"></li>`
-            : `<li class="lbs-add"><button type="button" data-act="add" data-level="${level}" data-parent="${esc(desk.folder)}">+ New ${level === "cat" ? "category" : "subcategory"}</button></li>`;
-      }
-      where.innerHTML = `${crumbsHTML()}<span>· ${plural(ids.length, "folder")}</span>`;
-    }
-    list.innerHTML = `<li class="lbs-browse"><ul>${ids.map((id) => (q ? folderRow(id).replace('<span class="lbs-folder-name">', `<span class="lbs-folder-name"><small>${esc(pathOf(id).slice(0, -1).join(" › "))}${pathOf(id).length > 1 ? " › " : ""}</small>`) : folderRow(id))).join("")}${adder}</ul></li>`;
-    const input = $(".lbs-new, .lbs-rename", list);
-    if (input) { input.focus(); if (input.classList.contains("lbs-rename")) input.select(); }
-  }
-
-  // The right-hand column (inventory), and the folders view if it's showing.
+  // Everything around the wall that follows the store's contents.
   function renderFolders() {
     renderEditBar();
     renderTray();
     renderPocket();
     renderLibrary();
-    if (desk.open && desk.mode === "list") renderFilms();
-  }
-
-  function openFolder(id) {
-    desk.folder = id || null;
-    desk.q = "";
-    desk.fq = "";
-    desk.shown = 150;
-    desk.selected.clear();
-    if (desk.scope === "all") desk.scope = "folder";
-    renderDesk();
   }
 
   function addFolder(level, parent, name) {
@@ -1418,25 +1158,20 @@
     for (let n = 2; lib.cats.has(id) || lib.subs.has(id); n++) id = `${parent}/u-${slug}-${n}`;
     if (toHouse()) {
       const hid = freshId(`${parent}/h-${slugify(name)}`);
-      desk.adding = null;
       houseEdit(`Added “${name}”.`, (H) => {
         if (level === "cat") { H.cats[hid] = { genre: parent, name }; if (parent === STOCKED) H.order = [...(lib.genres.get(STOCKED)?.cats || []).filter((c) => !/\/rest$/.test(c)), hid, `${STOCKED}/rest`]; }
         else if (level === "niche") H.subs[hid] = { cat: lib.subs.get(parent).cat, parent, name };
         else H.subs[hid] = { cat: parent, name };
       });
-      desk.folder = hid;
       if (level === "cat") edit.sel = hid;
-      return renderDesk();
+      return;
     }
     if (level === "cat") mine.cats[id] = { genre: parent, name };
     else if (level === "niche") mine.subs[id] = { cat: lib.subs.get(parent).cat, parent, name };
     else mine.subs[id] = { cat: parent, name };
     saveMine();
     shareEdit(level === "cat" ? "add-section" : level === "niche" ? "add-niche" : "add-subsection", id, level === "niche" ? { name, parent, cat: lib.subs.get(parent).cat } : { name, parent });
-    buildLibrary();
-    desk.adding = null;
-    desk.folder = id;
-    renderDesk();
+    refresh();
     toast(`Made “${name}”. It's yours until a moderator approves it.`);
   }
 
@@ -4321,15 +4056,22 @@
             return m ? m[1] : "";
           })(),
           originalLang: d.querySelector("h2.originalname")?.getAttribute("lang") || "",
-          // Letterboxd's ids for this film, for Watched / Like / Watchlist.
+          // What Letterboxd calls it: its genres, themes and mini-themes.
           ...(() => {
-            for (const sel of ["[data-watchable]", "[data-likeable-identifier]", "[data-watchlistable-identifier]", "[data-postered-identifier]"]) {
-              const el = d.querySelector(sel);
-              if (!el) continue;
-              try { const j = JSON.parse(el.getAttribute(sel.slice(1, -1))); if (j && j.lid) return { lid: j.lid, uid: j.uid || "" }; } catch {}
-            }
-            const m = t.match(/"lid":"([A-Za-z0-9]+)"[^}]*?"uid":"(film:\d+)"/);
-            return m ? { lid: m[1], uid: m[2] } : {};
+            const g = d.querySelector("#tab-genres") || d;
+            const names = (part) => [...new Set([...g.querySelectorAll(`a[href*="/films/${part}/"]`)].map((a) => a.textContent.trim()).filter(Boolean))];
+            return { genres: names("genre"), themes: names("theme"), minis: names("mini-theme") };
+          })(),
+          // The films Letterboxd shows as similar (what people watch alongside it).
+          similar: [...new Map([...d.querySelectorAll(".related-films [data-item-slug]")].map((el) => [el.getAttribute("data-item-slug"), el.getAttribute("data-item-name") || el.getAttribute("data-item-slug")])).entries()].filter(([s]) => s && s !== slug).slice(0, 12),
+          // Letterboxd's ids for this film, for Watched / Like / Watchlist: from
+          // its own poster (the first "likeable" on the page is a review).
+          ...(() => {
+            try {
+              const j = JSON.parse(d.querySelector(`[data-item-slug="${CSS.escape(slug)}"][data-postered-identifier]`).getAttribute("data-postered-identifier"));
+              if (j && j.lid && /^film:/.test(j.uid || "")) return { lid: j.lid, uid: j.uid };
+            } catch {}
+            return {};
           })(),
         };
       })
@@ -4344,7 +4086,7 @@
       const done = mine.requested && mine.requested[slug];
       return `<div class="lbs-facts">${extra}${done ? `<span class="lbs-fact -done">Addition requested ✓</span>` : a("req-add", "Request addition", "-go")}</div>`;
     }
-    return `<div class="lbs-facts">${extra}${a("f-hold", "Add to inventory")}${a("f-jump", "Jump to section")}${a("f-edit", "Edit")}${a("f-sort", "Sort")}</div>`;
+    return `<div class="lbs-facts">${extra}${a("f-hold", "Add to inventory")}${a("f-jump", "Jump to section")}${a("f-fr", frFor(slug) ? "Franchise" : "Add to franchise")}${a("f-edit", "Edit box")}</div>`;
   };
 
   // The box itself: front cover facing you, spine and top in perspective.
@@ -4398,12 +4140,132 @@
     });
   }
 
-  async function openFilm(slug, name) {
-    ui.film = { slug, name };
+  // queue: the Library list it was opened from ({ col: folder } or { lv: 1 }),
+  // so filing it can go on to the next film there. back: the film you were
+  // looking at before (a similar film opened from its strip).
+  async function openFilm(slug, name, queue = null, back = null) {
+    ui.film = { slug, name, queue, back };
     ui.pane = null;
     renderFilm();
     const det = await filmDetails(slug);
     if (ui.film && ui.film.slug === slug) renderFilm(det);
+    // the next one in line loads now, so it's there when you get to it
+    const next = queueNext(slug);
+    if (next) filmDetails(next[0]);
+  }
+
+  /* ---------------- filing films from their details ----------------
+   * Under a film's description: what Letterboxd and the catalogue say it's
+   * like, the folders its neighbours are in (one click, or 1–3, files it
+   * there), any folder by name, and on to the next film in the list. */
+  // The films the Library's folders show beside the list (when its filters narrow them).
+  const libAllow = () => (lv.mode === "both" && !libUI.noFilter && lv.match && (lvActive() || lv.q) ? lv.match : null);
+  // The film after this one in the list it was opened from.
+  function queueNext(slug) {
+    const q = ui.film && ui.film.slug === slug && ui.film.queue;
+    if (!q || !lib) return null;
+    if (q.lv) {
+      const n = lv.pos.get(slug);
+      if (n != null) for (let k = n + 1; k < lv.rows.length; k++) if (!lv.rows[k].fr) return [lv.rows[k].slug, lv.rows[k].name];
+      return null;
+    }
+    const list = kidsOf(q.col).films, allow = libAllow();
+    const i = list.findIndex(([x]) => x === slug);
+    if (i >= 0) for (let k = i + 1; k < list.length; k++) if (!allow || allow.has(list[k][0])) return list[k];
+    return null;
+  }
+  // Show the next film, and pick it in the Library so you can see where you are.
+  function openNext(next) {
+    const q = ui.film && ui.film.queue;
+    openFilm(next[0], next[1], q);
+    if (!q) return;
+    const [s, n] = next;
+    if (q.lv) {
+      lvSetSel(new Set([s]));
+      lv.anchor = lv.cursor = lv.pos.get(s);
+      lvRefreshSel();
+      const list = $(".lbs-library .lbs-lv-list", root), at = lv.cursor * LV_ROW;
+      if (list && (at < list.scrollTop || at + LV_ROW > list.scrollTop + list.clientHeight)) list.scrollTop = at - list.clientHeight / 3;
+      return;
+    }
+    libUI.msel = new Map([[s, n]]);
+    libUI.sel = [s, n];
+    libUI.anchor = s;
+    libUI.focus = { film: libUI.sel };
+    renderLibrary();
+    const col = root.querySelector(`.lbs-library .lbs-lib-col[data-colid="${CSS.escape(q.col)}"]`), ul = col && col.querySelector("ul");
+    if (!ul) return;
+    const row = ul.querySelector(`.lbs-lib-film[data-slug="${CSS.escape(s)}"]`), wrap = ul.querySelector(".lbs-lib-vwrap");
+    if (row) return row.scrollIntoView({ block: "nearest" });
+    const k = wrap && libUI.vcols[wrap.dataset.side] ? libUI.vcols[wrap.dataset.side].slugs.indexOf(s) : -1;
+    if (k >= 0) ul.scrollTop = wrap.getBoundingClientRect().top - ul.getBoundingClientRect().top + ul.scrollTop + k * LIB_VROW - ul.clientHeight / 3;
+  }
+  // File the film you're looking at, then go on to the next one in its list.
+  function fileFilm(slug, name, target) {
+    const next = queueNext(slug), want = landingSub(target);
+    moveFilms([[slug, name]], target);
+    if (lib.place.get(slug) !== want) return; // locked, or asked about its franchise: stays put
+    if (next) openNext(next);
+    else if (ui.film && ui.film.slug === slug) renderFilm();
+  }
+  // Every folder by name, for "Another folder…" (a category or genre files into its General).
+  let folderNames = null;
+  function folderList() {
+    if (folderNames && folderNames.lib === lib) return folderNames.list;
+    const ids = [...lib.genres.keys(), ...lib.cats.keys(), ...lib.subs.keys()].filter((id) => id !== UNCAT && id !== UNCAT_CAT && !isGeneral(id) && !/\/rest$/.test(id));
+    const list = ids.map((id) => { const path = pathOf(id).join(" › "); return { id, path, low: path.toLowerCase(), name: nameOf(id).toLowerCase() }; });
+    folderNames = { lib, list };
+    return list;
+  }
+  function folderHits(q) {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    if (!words.length) return [];
+    return folderList()
+      .filter((f) => words.every((w) => f.low.includes(w)))
+      .map((f) => [f, (f.name.startsWith(words[0]) ? 0 : f.name.includes(words[0]) ? 1 : 2) * 1000 + f.path.length])
+      .sort((a, b) => a[1] - b[1])
+      .slice(0, 8)
+      .map(([f]) => f);
+  }
+  function renderFolderHits(inp) {
+    const box = inp.closest(".lbs-sort").querySelector(".lbs-sort-hits");
+    const hits = folderHits(inp.value);
+    box.innerHTML = hits.map((f, k) => `<button type="button" class="${k ? "" : "-on"}" data-act="sort-to" data-id="${esc(f.id)}">${esc(f.path)}</button>`).join("") || (inp.value.trim() ? `<p>No folder by that name.</p>` : "");
+  }
+  // Short name for a folder: its last two levels.
+  const shortPath = (id) => pathOf(id).slice(-2).join(" › ");
+  function sortHTML(slug, det) {
+    if (!lib.place.has(slug)) return "";
+    const here = lib.place.get(slug), ready = !!ui.film.det;
+    // (they wait for its Letterboxd page, so the list doesn't change under the pointer)
+    const sug = ready ? suggestFolders(slug, det).filter((x) => x.id !== here).slice(0, 3) : [];
+    const next = queueNext(slug);
+    return (
+      `<div class="lbs-sort"><h4>Where it goes</h4>` +
+      (sug.length
+        ? sug.map((x, k) => `<button type="button" class="lbs-sort-go" data-act="sort-to" data-id="${esc(x.id)}" data-k="${k + 1}" title="${esc(pathOf(x.id).join(" › "))}"><kbd>${k + 1}</kbd><b>${esc(shortPath(x.id))}</b>${x.like.length ? `<small>like ${x.like.map(esc).join(", ")}</small>` : ""}</button>`).join("")
+        : `<p class="lbs-sort-none">${ready ? "Nothing like it is filed yet: pick a folder." : "Reading Letterboxd…"}</p>`) +
+      `<label class="lbs-sort-find">${ICON_SEARCH}<input type="search" class="lbs-sort-q" placeholder="Another folder… (F)" autocomplete="off" spellcheck="false"></label><div class="lbs-sort-hits"></div>` +
+      (next ? `<button type="button" class="lbs-sort-skip" data-act="sort-skip">Skip to ${esc(titleOf(next[1]))} <kbd>N</kbd></button>` : "") +
+      `</div>`
+    );
+  }
+  // What it's like: Letterboxd's themes, the store's tags, where it's from,
+  // and the films Letterboxd calls similar, each with the folder it's in.
+  function bearingsHTML(slug, det) {
+    const F = buildFacts(), i = F && F.idx.get(slug);
+    const names = (g) => (i != null && g && g.per[i] ? g.per[i].map((n) => g.names[n]) : []);
+    const chips = [...(det.minis || []).map((t) => ["", t]), ...names(F && F.tags).map((t) => ["-tag", t]), ...names(F && F.origin).map((t) => ["-where", t])];
+    const sim = (det.similar || []).slice(0, 6);
+    return (
+      (chips.length ? `<p class="lbs-fchips">${chips.map(([c, t]) => `<span class="${c}">${esc(t)}</span>`).join("")}</p>` : "") +
+      (sim.length
+        ? `<div class="lbs-sim"><h4>Similar on Letterboxd</h4><div>${sim.map(([s, n]) => {
+            const at = lib.place.get(s), p = at ? pathOf(at) : null;
+            return `<button type="button" class="lbs-sim-film" data-act="f-similar" data-slug="${esc(s)}" data-name="${esc(n)}" title="${esc(n)} · ${p ? esc(p.join(" › ")) : "not in the store"}"><img data-poster="${esc(s)}" alt=""><small>${p ? esc(p[p.length - 1]) : "–"}</small></button>`;
+          }).join("")}</div></div>`
+        : "")
+    );
   }
   // Beside the Both view the preview is a slim column: grow the box to fill
   // its width and as much height as the title, shelf and buttons leave over.
@@ -4464,9 +4326,11 @@
         (e && e[0] ? `<a class="lbs-fmore" href="https://www.themoviedb.org/movie/${e[0]}/images/logos" target="_blank" rel="noopener">Upload more on TMDB ↗</a>` : "") +
         `</div>`;
     }
+    const typed = keepTyping(v);
     v.innerHTML =
       `<div class="lbs-fwrap" role="dialog" aria-label="${esc(titleOf(name))}">` +
       `<button type="button" class="lbs-fclose" data-act="f-close" aria-label="Close">${ICON_CLOSE}</button>` +
+      (ui.film.back ? `<button type="button" class="lbs-fback" data-act="f-back">‹ ${esc(titleOf(ui.film.back.name))}</button>` : "") +
       `<div class="lbs-fbox">${boxHTML(slug, name, true)}</div>` +
       `<div class="lbs-finfo">` +
       `<h2>${esc(titleOf(name))} <span>${y || ""}</span></h2>` +
@@ -4475,12 +4339,16 @@
       (det.tagline ? `<p class="lbs-ftag">${esc(det.tagline)}</p>` : "") +
       (det.synopsis ? `<p class="lbs-fsyn">${esc(det.synopsis)}</p>` : !ui.film.det ? `<p class="lbs-fsyn -wait">Loading details…</p>` : "") +
       (det.cast && det.cast.length ? `<p class="lbs-fcast">With ${det.cast.map(esc).join(", ")}</p>` : "") +
+      bearingsHTML(slug, det) +
       `<p class="lbs-fwhere">${path ? (path[0] === "Uncategorized" ? "In the <b>Uncategorized</b> pile" : `On the shelf in <b>${path.map(esc).join(" › ")}</b>`) : "Not in the store yet"}${frBadge(slug)}</p>` +
+      sortHTML(slug, det) +
       lbRowHTML(slug, name, det) +
       filmActs(slug, name) +
       pane +
       `</div></div>`;
     v.hidden = false;
+    const q = typed();
+    if (q && q.classList.contains("lbs-sort-q")) renderFolderHits(q);
     fitFilmBox();
     fillPosters(v, true);
     if (det.lid && !ui.film.me && !ui.film.meAsked) lbState(slug, det.lid);
@@ -4515,7 +4383,7 @@
       `<a href="/film/${esc(slug)}/" target="_blank" rel="noopener">Rate, review or log ↗</a>` +
       `<a href="/film/${esc(slug)}/" target="_blank" rel="noopener">Add to lists ↗</a>` +
       `<a href="/film/${esc(slug)}/" target="_blank" rel="noopener">Open on Letterboxd ↗</a>` +
-      (lib.place.has(slug) ? `<button type="button" data-act="req-remove-this" data-slug="${esc(slug)}" data-name="${esc(name)}">Request removal from the store</button>` : "") +
+      (lib.place.has(slug) ? (ONE_STORE ? `<button type="button" data-act="f-remove" data-slug="${esc(slug)}" data-name="${esc(name)}">Remove from the store</button>` : `<button type="button" data-act="req-remove-this" data-slug="${esc(slug)}" data-name="${esc(name)}">Request removal from the store</button>`) : "") +
       `</div></span>` +
       `</div>` +
       (ok || !det.lid ? "" : `<p class="lbs-lbnote">Sign in to Letterboxd to use these.</p>`)
@@ -4590,7 +4458,6 @@
     const b = (act, label, slug, name, cls = "") => `<button type="button" class="${cls}" data-act="${act}" data-slug="${esc(slug)}" data-name="${esc(name)}">${label}</button>`;
     pk.innerHTML =
       `<div class="lbs-pocket-top"><b>Inventory</b><span>${held.length ? "Drag a cover onto any shelf to put it there." : "Drag films off the shelves to carry them around. It doesn't change the store."}</span>` +
-      `<label class="lbs-pocket-auto" title="Close the inventory when you click somewhere else"><input type="checkbox" data-set="autoCollapse"${mine.autoCollapse !== false ? " checked" : ""}> Auto collapse</label>` +
       `<button type="button" data-act="pocket">Close</button></div>` +
       `<div class="lbs-pocket-list lbs-tray-drop">` +
       held.map(([slug, name]) =>
@@ -4710,7 +4577,6 @@
   function jumpTo(slug, name) {
     closeFilm();
     $(".lbs-card", root) && ($(".lbs-card", root).hidden = true);
-    if (desk.mode !== "store") { desk.mode = "store"; renderDesk(); }
     if (wall.level !== "wall") { wall.level = "wall"; showStage(); }
     requestAnimationFrame(() => {
       const L = wall.lay, i = L && L.idx.get(slug);
@@ -4760,6 +4626,8 @@
   const childLevel = (id) => { if (!id || id === UNCAT) return null; const p = partsOf(id); return p.niche ? null : p.sub ? "niche" : p.cat ? "sub" : p.genre ? "cat" : null; };
   const LEVEL_WORD = { genre: "genre", cat: "category", sub: "subcat", niche: "niche" };
   let libIo = null;
+  // A footer's line when nothing's picked, or when the picked film is in the details.
+  const FOOT_TIP = (shown) => `<p class="lbs-lib-tip">${shown ? "<kbd>1</kbd>–<kbd>3</kbd> file it where suggested · <kbd>F</kbd> another folder · <kbd>N</kbd> skip it" : "Click a film for its details and where it goes. Drag films onto folders; Shift- or ⌘-click picks several."}</p>`;
 
   function setLibrary(open) {
     libUI.open = open;
@@ -4821,7 +4689,7 @@
     const canEdit = (id) => toHouse() && id !== UNCAT && id !== UNCAT_CAT && !/\/general$/.test(id);
     // Side by side with the list: only the films its filters let through
     // (unless the folders are set to ignore the filters).
-    const allow = lv.mode === "both" && !libUI.noFilter && lv.match && (lvActive() || lv.q) ? lv.match : null;
+    const allow = libAllow();
     let fcount = null;
     if (allow) {
       fcount = new Map();
@@ -4890,13 +4758,13 @@
         `</ul></div>`
       );
     };
-    const target = right && (!lib.genres.has(right) || right === UNCAT) ? landingSub(right) : null;
     // Jump to: the last thing you clicked (a film, or a folder), else the open folder.
     const focus = libUI.focus && (libUI.focus.film ? (lib.place.has(libUI.focus.film[0]) ? libUI.focus : null) : path.includes(libUI.focus.folder) ? libUI.focus : null) || (right ? { folder: right } : null);
     const jumpOk = focus && (focus.film || inRoom(partsOf(focus.folder).genre));
     const jumpLabel = focus ? (focus.film ? titleOf(focus.film[1]) : nameOf(focus.folder)) : "";
     const jumpBtn = `<button type="button" data-act="lib-jump"${jumpOk ? "" : " disabled"} title="${jumpOk ? `Fly to ${esc(jumpLabel)} on the wall` : ""}">Jump to section</button>`;
-    const canMove = sel && target && target !== selAt;
+    // the one film picked is showing in the details: they say all there is
+    const shown1 = !!(sel && ui.film && ui.film.slug === sel[0]);
     const pick = libUI.picking;
     const pickTo = pick && right && !String(right).startsWith("fr:") ? landingSub(right) : null;
     // Keep each column where it was scrolled (keyed by the folder it shows, so a
@@ -4916,25 +4784,15 @@
       (shown.length < ncols ? `<div class="lbs-lib-col -right -hint" style="grid-column:span ${ncols - shown.length}">${path.length ? "" : `<p class="lbs-lib-hint">Pick a genre</p>`}</div>` : "") +
       `</div>` +
       `<div class="lbs-lib-foot">` +
-      (!pick && (msel.size > 1 || fsel.size)
-        ? `<div class="lbs-lib-acts"><b class="lbs-lib-mcount">${[msel.size > 1 ? `${fmt(msel.size)} films` : "", fsel.size ? `${plural(fsel.size, "folder")}` : ""].filter(Boolean).join(" · ")} selected</b>` +
-          (msel.size > 1 ? `<button type="button" class="-go" data-act="lib-mmove">Move to…</button><button type="button" data-act="lib-mhold">Add to inventory</button>` : `<span class="lbs-lib-tip">Drag them onto a folder.</span>`) +
+      (!pick && (msel.size > 1 || fsel.size || (msel.size === 1 && !shown1))
+        ? `<div class="lbs-lib-acts"><b class="lbs-lib-mcount">${[msel.size ? plural(msel.size, "film") : "", fsel.size ? `${plural(fsel.size, "folder")}` : ""].filter(Boolean).join(" · ")} selected</b>` +
+          (msel.size ? `<button type="button" class="-go" data-act="lib-mmove">Move to…</button><button type="button" data-act="lib-mhold">Add to inventory</button>` : `<span class="lbs-lib-tip">Drag them onto a folder.</span>`) +
           (msel.size > 1 && ONE_STORE ? `<button type="button" class="-link" data-act="lib-mremove">Remove from store</button>` : "") +
           `<button type="button" class="-link" data-act="lib-mnone">Deselect</button></div>`
         : pick
         ? `<div class="lbs-lib-acts"><button type="button" class="-go" data-act="lib-pick-go"${pickTo ? "" : " disabled"}>${pickTo ? `Move ${pick.films.length === 1 ? "it" : `all ${fmt(pick.films.length)}`} to ${esc(pathOf(pickTo).slice(-2).join(" › "))}` : `Open a folder to move ${pick.films.length === 1 ? "it" : "them"} into`}</button>` +
           `<button type="button" data-act="lib-pick-cancel">Cancel</button></div>`
-        : sel
-        ? `<div class="lbs-lib-sel"><img data-poster="${esc(sel[0])}" alt=""><div><b>${esc(titleOf(sel[1]))}</b> <span>${yearOf(sel[1]) || ""}</span><small>${selAt ? `In ${esc(pathOf(selAt).slice(1).join(" › "))}` : "Not in the store yet"}</small></div>` +
-          `<button type="button" class="lbs-lib-x -small" data-act="lib-unsel" aria-label="Deselect">${ICON_CLOSE}</button></div>` +
-          `<div class="lbs-lib-acts">` +
-          `<button type="button" class="-go" data-act="lib-move"${canMove ? "" : " disabled"} title="${target ? `Move to ${esc(pathOf(target).slice(1).join(" › "))}` : "Open a folder to move it into"}">Move here</button>` +
-          `<button type="button" data-act="f-open" data-slug="${esc(sel[0])}" data-name="${esc(sel[1])}">Details</button>` +
-          `<button type="button" data-act="lib-fr">${franchiseOf(sel[0]) ? "Franchise" : "Add to franchise"}</button>` +
-          jumpBtn +
-          (ONE_STORE ? `<button type="button" class="-link" data-act="lib-remove-now">Remove from store</button></div>` : `<button type="button" class="-link" data-act="lib-remove">Request removal</button></div>`)
-        : `<div class="lbs-lib-acts"><p class="lbs-lib-tip">Click a film to select it, then open the folder it belongs in and Move here. Or drag it onto a folder, the wall, or your inventory.</p>` +
-          jumpBtn + `</div>`) +
+        : `<div class="lbs-lib-acts">${FOOT_TIP(shown1)}${jumpBtn}</div>`) +
       `</div>`;
     fillPosters($(".lbs-lib-foot", box), false);
     // Posters in the lists load as they scroll into view.
@@ -5750,6 +5608,108 @@
     return facts;
   }
 
+  /* ---------------- where a film belongs ----------------
+   * The folders a film's neighbours are in. Its neighbours: the films
+   * Letterboxd shows as similar (read off its page), and the catalogue films
+   * that share the most with it (Letterboxd's mini-themes and themes, the
+   * store's tags, TMDB keywords, director, country, decade, genre mix), each
+   * thing counting for more the rarer it is. Built once per catalogue: every
+   * film's things as numbers, and for each thing the films that have it. */
+  const NEAR_W = [3, 1, 2, 1, 2, 0.6, 0.6, 0.8]; // mini-theme, theme, tag, keyword, director, country, decade, genre
+  let nearIx = null;
+  function nearIndex() {
+    const F = buildFacts();
+    if (!F) return null;
+    if (nearIx && nearIx.F === F) return nearIx;
+    const C = F.cat, N = C.films.length;
+    const size = [F.mini.keys.length, F.theme.keys.length, F.tags ? F.tags.keys.length : 0, C.kw ? C.kw.length : 0, C.people ? C.people.length : 0, F.origin.keys.length, 30, 32];
+    const base = [];
+    let total = 0;
+    for (const n of size) { base.push(total); total += n; }
+    const each = (i, fn) => {
+      const put = (g, arr) => { if (arr) for (const v of arr) if (v < size[g]) fn(base[g] + v, g); };
+      put(0, F.mini.per[i]); put(1, F.theme.per[i]); put(2, F.tags && F.tags.per[i]); put(3, C.fkw && C.fkw[i]);
+      put(4, C.info && C.info[i] && C.info[i][4]); put(5, F.origin.per[i]);
+      const y = yearOf(C.films[i][1]);
+      if (y >= 1900) fn(base[6] + Math.min(29, Math.floor((y - 1900) / 10)), 6);
+      for (let b = 0, g = F.genre[i]; g; b++, g >>>= 1) if (g & 1) fn(base[7] + b, 7);
+    };
+    // for each thing, the films that have it (one array, cut up by `at`)
+    const at = new Int32Array(total + 1), grp = new Uint8Array(total);
+    for (let i = 0; i < N; i++) each(i, (f, g) => { at[f + 1]++; grp[f] = g; });
+    for (let f = 0; f < total; f++) at[f + 1] += at[f];
+    const post = new Int32Array(at[total]), fill = at.slice(0, total);
+    for (let i = 0; i < N; i++) each(i, (f) => { post[fill[f]++] = i; });
+    const w = new Float32Array(total);
+    for (let f = 0; f < total; f++) { const n = at[f + 1] - at[f]; if (n) w[f] = NEAR_W[grp[f]] * Math.log(N / n); }
+    const norm = new Float32Array(N);
+    for (let i = 0; i < N; i++) { let s = 0; each(i, (f) => { s += w[f] * w[f]; }); norm[i] = Math.sqrt(s) || 1; }
+    const byName = (names, g) => new Map(names.map((n, k) => [n.toLowerCase(), base[g] + k]));
+    nearIx = { F, C, N, at, post, w, norm, each, sc: new Float32Array(N), mini: byName(F.mini.names, 0), theme: byName(F.theme.names, 1) };
+    return nearIx;
+  }
+  // Catalogue films most like film i, plus any things read off its page:
+  // [[index, similarity 0–1]], best first.
+  function neighbours(i, extra) {
+    const X = nearIndex();
+    if (!X) return [];
+    const { at, post, w, norm, sc } = X, things = new Set(extra);
+    if (i != null) X.each(i, (f) => things.add(f));
+    let qn = 0;
+    const touched = [];
+    for (const f of things) {
+      const ww = w[f] * w[f];
+      qn += ww;
+      if (at[f + 1] - at[f] > 6000) continue; // too common to tell films apart
+      for (let p = at[f]; p < at[f + 1]; p++) { const j = post[p]; if (!sc[j]) touched.push(j); sc[j] += ww; }
+    }
+    qn = Math.sqrt(qn) || 1;
+    const out = [];
+    for (const j of touched) { if (j !== i) out.push([j, sc[j] / (qn * norm[j])]); sc[j] = 0; }
+    return out.sort((a, b) => b[1] - a[1]);
+  }
+  // Where a film might go: [{ id, score, like: [titles] }], best first. The
+  // films Letterboxd calls similar count most; then the closest catalogue
+  // films, a film you filed yourself a little more than one left where the
+  // store first put it.
+  const sugMemo = new WeakMap();
+  function suggestFolders(slug, det) {
+    if (!lib) return [];
+    let memo = sugMemo.get(lib);
+    if (!memo) sugMemo.set(lib, (memo = new Map()));
+    const key = `${slug}|${det && det.similar ? det.similar.length : "-"}`;
+    if (memo.has(key)) return memo.get(key);
+    const votes = new Map(), X = nearIndex(), i = X ? X.F.idx.get(slug) : undefined;
+    // only into the genres the film is in (a genre the catalogue doesn't know, any film)
+    const gb = i != null ? X.F.genre[i] : 0;
+    const inGenre = (sub) => { const b = GENRES.findIndex(([g]) => g === partsOf(sub).genre); return !gb || b < 0 || !!(gb & (1 << b)); };
+    const vote = (sub, v, title) => {
+      if (!sub || sub === UNCAT_SUB || !lib.subs.has(sub) || !inGenre(sub)) return;
+      let e = votes.get(sub);
+      if (!e) votes.set(sub, (e = { id: sub, score: 0, like: [] }));
+      e.score += v;
+      if (title && e.like.length < 3 && !e.like.includes(title)) e.like.push(title);
+    };
+    for (const [s, n] of (det && det.similar) || []) vote(lib.place.get(s), 0.7, titleOf(lib.names.get(s) || n));
+    if (X) {
+      const extra = [];
+      for (const n of (det && det.minis) || []) { const f = X.mini.get(n.toLowerCase()); if (f != null) extra.push(f); }
+      for (const n of (det && det.themes) || []) { const f = X.theme.get(n.toLowerCase()); if (f != null) extra.push(f); }
+      const H = house();
+      let k = 0;
+      for (const [j, sim] of neighbours(i, extra)) {
+        if (k >= 20 || sim < 0.1) break;
+        const s2 = X.C.films[j][0], sub = lib.place.get(s2);
+        if (s2 === slug || !sub || sub === UNCAT_SUB) continue;
+        k++;
+        vote(sub, sim * (H.place[s2] ? 1.3 : 1), titleOf(X.C.films[j][1]));
+      }
+    }
+    const list = [...votes.values()].sort((a, b) => b.score - a.score);
+    memo.set(key, list);
+    return list;
+  }
+
   const LV_TYPES = [["feature", "Feature"], ["short", "Short"], ["doc", "Documentary"], ["tv", "TV"], ["anim", "Animation"]];
   const decadeOf = (y) => (y ? `${Math.floor(y / 10) * 10}s` : "");
   // Each film once, with every value each filter group can see.
@@ -6085,16 +6045,11 @@
       return;
     }
     const sel = libUI.sel;
-    if (!sel) { foot.innerHTML = `<div class="lbs-lib-acts"><p class="lbs-lib-tip">Click a film to select it. Shift- or Option-click (or the ✓) to pick several, then Move to… a folder. Right-click for more.</p></div>`; return; }
-    const at = lib.place.get(sel[0]);
-    foot.innerHTML =
-      `<div class="lbs-lib-sel"><img data-poster="${esc(sel[0])}" alt=""><div><b>${esc(titleOf(sel[1]))}</b> <span>${yearOf(sel[1]) || ""}</span><small>${at ? `In ${esc(pathOf(at).join(" › "))}` : ""}</small></div>` +
-      `<button type="button" class="lbs-lib-x -small" data-act="lv-clear" aria-label="Deselect">${ICON_CLOSE}</button></div>` +
-      `<div class="lbs-lib-acts"><button type="button" class="-go" data-act="lv-move">Move to…</button>` +
-      `<button type="button" data-act="f-open" data-slug="${esc(sel[0])}" data-name="${esc(sel[1])}">Details</button>` +
-      `<button type="button" data-act="f-jump" data-slug="${esc(sel[0])}" data-name="${esc(sel[1])}">Jump to section</button>` +
-      `<button type="button" data-act="lib-fr">${franchiseOf(sel[0]) ? "Franchise" : "Add to franchise"}</button></div>`;
-    fillPosters(foot, false);
+    if (n === 1 && !(sel && ui.film && ui.film.slug === sel[0])) {
+      foot.innerHTML = `<div class="lbs-lib-acts"><b class="lbs-lv-n">1 selected</b><button type="button" class="-go" data-act="lv-move">Move to…</button><button type="button" data-act="lv-hold">Add to inventory</button><button type="button" class="-link" data-act="lv-clear">Deselect</button></div>`;
+      return;
+    }
+    foot.innerHTML = `<div class="lbs-lib-acts">${FOOT_TIP(n === 1)}</div>`;
   }
   function lvSetSel(set) {
     lv.sel = set;
@@ -6121,7 +6076,7 @@
       lvSetSel(new Set(xs));
       lv.anchor = n;
       // a plain click on a film previews it on the left (as Details would)
-      if (!r.fr) openFilm(r.slug, r.name);
+      if (!r.fr) openFilm(r.slug, r.name, { lv: 1 });
     }
     lv.cursor = n;
     lvRefreshSel();
@@ -6533,11 +6488,10 @@
 
   function toggleEdit(on) {
     edit.on = on;
-    edit.renaming = edit.deleting = null;
     if (!on) edit.sel = null;
     root.classList.toggle("lbs-editing", on);
     root.classList.toggle("lbs-browsing", !on);
-    if (!on) { desk.mode = "store"; closeFilm(); }
+    if (!on) closeFilm();
     const b = $(".lbs-edit-toggle", root);
     if (b) { b.setAttribute("aria-pressed", on); b.textContent = on ? "Leave dev mode" : "Dev mode"; }
     refresh();
@@ -6565,7 +6519,7 @@
   function renderTray() {
     const tray = root && $(".lbs-tray", root);
     if (!tray) return;
-    const placing = edit.on && desk.mode === "store" && wall.level === "wall" && wall.lay;
+    const placing = edit.on && wall.level === "wall" && wall.lay;
     const list = placing ? wall.lay.bucket : [], held = heldList();
     const spine = ([slug, name]) => {
       const c = colors[slug];
@@ -6836,15 +6790,6 @@
       else d.libT.col.classList.add("-dropempty");
     }
     const folder = (d.kind === "dvd" || d.kind === "folder") && !(d.libT && d.libT.kind === "genre") && under?.closest?.(".lbs-folder[data-drop], .lbs-crumb[data-drop]");
-    // Hold a film over a folder to open it, as when dragging.
-    if (folder && folder.dataset.drop && (lib.genres.has(folder.dataset.drop) || lib.cats.has(folder.dataset.drop))) {
-      if (d.spring !== folder.dataset.drop) {
-        d.spring = folder.dataset.drop;
-        const inSort = !!folder.closest(".lbs-library");
-        clearTimeout(d.springT);
-        d.springT = setTimeout(() => { if (grab !== d || inSort) return; openFolder(d.spring); }, 600);
-      }
-    } else { d.spring = null; clearTimeout(d.springT); }
     if (folder) folder.classList.add("-over");
     drawSoon();
   });
@@ -6950,17 +6895,13 @@
   function selectSection(id) {
     id = catOfBlock(id);
     edit.sel = id;
-    desk.folder = id;
     renderFolders();
     drawSoon();
   }
 
   function deleteFolder(id) {
-    const p = partsOf(id);
     const was = nameOf(id);
-    edit.deleting = null;
     if (edit.sel === id) edit.sel = null;
-    if (desk.folder === id || (p.cat === id && desk.folder && desk.folder.startsWith(id + "/"))) desk.folder = p.sub ? p.cat : p.genre;
     if (libUI.path.some((x) => x === id || String(x).startsWith(id + "/"))) libUI.path = libUI.path.slice(0, libUI.path.findIndex((x) => x === id || String(x).startsWith(id + "/")));
     houseEdit(`Deleted “${was}”.`, (H) => {
       if (H.genres && H.genres[id]) delete H.genres[id];
@@ -7144,48 +7085,6 @@
     });
   }
 
-  // A user's proposed folder becomes part of the house plan.
-  function approveFolder(id) {
-    const c = mine.cats[id], sc = mine.subs[id];
-    if (!c && !sc) return;
-    houseEdit(`Approved “${nameOf(id)}”.`, (H) => {
-      if (c) H.cats[id] = { genre: c.genre, name: c.name };
-      else H.subs[id] = { cat: sc.cat, name: sc.name };
-    });
-    delete mine.cats[id];
-    delete mine.subs[id];
-    saveMine();
-    refresh();
-  }
-
-  // Reorder a folder among its siblings (before or after `target`).
-  function reorderFolder(id, target, after) {
-    const isCat = lib.cats.has(id);
-    const parent = isCat ? lib.cats.get(id).genre : lib.subs.get(id).cat;
-    const list = ((isCat ? lib.genres.get(parent)?.cats : lib.cats.get(parent)?.subs) || []).filter((x) => x !== id);
-    let at = list.indexOf(target);
-    if (at < 0) return;
-    if (after) at++;
-    list.splice(at, 0, id);
-    houseEdit(`Moved “${nameOf(id)}”.`, (H) => {
-      if (isCat) H.order = [...list, ...H.order.filter((x) => !list.includes(x))];
-      else H.subOrder[parent] = list;
-    });
-  }
-
-  // Move a subcategory, with its films, into another category.
-  function reparentSub(id, cat) {
-    const sc = lib.subs.get(id);
-    if (!sc || sc.cat === cat || /\/general$/.test(id)) return;
-    const name = sc.name;
-    const films = (lib.inSub.get(id) || []).slice();
-    const nid = house().subs[id] ? id : freshId(`${cat}/h-${slugify(name)}`);
-    houseEdit(`Moved “${name}” into ${nameOf(cat)}.`, (H) => {
-      if (H.subs[id]) H.subs[id].cat = cat;
-      else { H.subs[nid] = { cat, name }; if (!H.hidden.includes(id)) H.hidden.push(id); }
-      for (const [slug, n] of films) H.place[slug] = [nid, n];
-    });
-  }
 
   function downloadHouse() {
     const plan = { ...house(), at: new Date().toISOString().slice(0, 10) };
@@ -7281,8 +7180,6 @@
 
   function refresh() {
     buildLibrary();
-    desk.moving = null;
-    desk.selected.clear();
     renderDesk();
   }
 
@@ -7297,158 +7194,34 @@
     toastTimer = setTimeout(() => (t.hidden = true), undo ? 7000 : 4000);
   }
 
-  /* ---------------- drag and drop ---------------- */
-
-  let dragging = null; // [[slug, name]]
-  let springTimer = 0;
-  let springOn = null;
-
-  function filmOf(el) {
-    return [el.dataset.slug, el.dataset.name || el.dataset.slug];
-  }
-
-  let dragFolder = null;
+  /* ---------------- drag and drop ----------------
+   * Reordering a franchise's films in its editor. (Films, folders and
+   * pieces are carried by the grab system further down.) */
   let frDrag = null;
   function onDragStart(e) {
     const fl = e.target.closest && e.target.closest(".lbs-fr-list li");
-    if (fl) { frDrag = +fl.dataset.i; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", "x"); return; }
-    const frow = edit.on && e.target.closest && e.target.closest(".lbs-folder[data-dnd=folder]");
-    if (frow) {
-      dragFolder = frow.dataset.id;
-      e.dataTransfer.effectAllowed = "move";
-      e.dataTransfer.setData("text/plain", nameOf(dragFolder));
-      root.classList.add("lbs-dragging-folder");
-      return;
-    }
-    if (e.target === wall.canvas) {
-      if (wall.hover == null) return e.preventDefault();
-      const f = wall.lay.films[wall.hover];
-      dragging = [[f.slug, f.name]];
-      showTip(null);
-      e.dataTransfer.effectAllowed = "move";
-      e.dataTransfer.setData("text/plain", f.name);
-      root.classList.add("lbs-dragging");
-      return;
-    }
-    const src = e.target.closest && e.target.closest(".lbs-row");
-    if (!src || !src.dataset.slug) return;
-    if (src.classList.contains("lbs-row") && desk.selected.has(src.dataset.slug) && desk.selected.size > 1) {
-      const rows = [...root.querySelectorAll(".lbs-row.-sel")];
-      dragging = rows.map(filmOf);
-    } else dragging = [filmOf(src)];
-    e.dataTransfer.effectAllowed = "move";
-    e.dataTransfer.setData("text/plain", dragging.map(([, n]) => n).join("\n"));
-    if (dragging.length > 1) {
-      const ghost = h("div", "lbs-ghost", `${dragging.length} films`);
-      document.body.append(ghost);
-      e.dataTransfer.setDragImage(ghost, 20, 20);
-      setTimeout(() => ghost.remove(), 0);
-    }
-    root.classList.add("lbs-dragging");
-    // Picking a film up off the shelf slides the desk open.
+    if (fl) frDrag = +fl.dataset.i;
+    else e.preventDefault();
   }
-
   function onDragEnd() {
     frDrag = null;
-    dragging = null;
-    dragFolder = null;
-    root.classList.remove("lbs-dragging-folder");
-    root.querySelectorAll(".-before, .-after").forEach((el) => el.classList.remove("-before", "-after"));
-    clearTimeout(springTimer);
-    springOn = null;
-    root.classList.remove("lbs-dragging");
-    root.querySelectorAll(".-over").forEach((el) => el.classList.remove("-over"));
+    root.querySelectorAll(".lbs-fr-list li.-before").forEach((x) => x.classList.remove("-before"));
   }
-
-  // Where a dragged folder would go: before/after a sibling, or (a
-  // subcategory) into another category.
-  function folderDrop(e) {
-    const t = e.target.closest && e.target.closest(".lbs-folder");
-    if (!t || !dragFolder || t.dataset.id === dragFolder) return null;
-    const id = t.dataset.id, isCat = lib.cats.has(dragFolder);
-    const parentOf = (x) => (lib.cats.has(x) ? lib.cats.get(x).genre : lib.subs.has(x) ? lib.subs.get(x).cat : null);
-    if (parentOf(id) === parentOf(dragFolder)) {
-      const r = t.getBoundingClientRect();
-      return { t, kind: "order", after: e.clientY > r.top + r.height / 2 };
-    }
-    if (!isCat && lib.cats.has(id)) return { t, kind: "into" };
-    return null;
-  }
-
   function onDragOver(e) {
-    if (frDrag != null) {
-      const li = e.target.closest && e.target.closest(".lbs-fr-list li");
-      root.querySelectorAll(".lbs-fr-list li.-before").forEach((x) => x.classList.remove("-before"));
-      if (li) { e.preventDefault(); li.classList.add("-before"); }
-      return;
-    }
-    if (dragFolder) {
-      const d = folderDrop(e);
-      root.querySelectorAll(".-before, .-after, .-over").forEach((el) => el.classList.remove("-before", "-after", "-over"));
-      if (!d) return;
-      e.preventDefault();
-      d.t.classList.add(d.kind === "into" ? "-over" : d.after ? "-after" : "-before");
-      return;
-    }
-    if (!dragging) return;
-    const t = e.target.closest && e.target.closest("[data-drop]");
-    root.querySelectorAll(".-over").forEach((el) => el !== t && el.classList.remove("-over"));
-    if (!t) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = "move";
-    t.classList.add("-over");
-    // Hold over a folder to spring it open in the columns.
-    if (springOn !== t) {
-      springOn = t;
-      clearTimeout(springTimer);
-      const id = t.dataset.drop;
-      if (t.classList.contains("lbs-folder") && (lib.genres.has(id) || lib.cats.has(id)) && desk.folder !== id) {
-        springTimer = setTimeout(() => {
-          desk.folder = id;
-          desk.fq = "";
-          renderFolders();
-          springOn = null;
-        }, 550);
-      }
-    }
+    if (frDrag == null) return;
+    const li = e.target.closest && e.target.closest(".lbs-fr-list li");
+    root.querySelectorAll(".lbs-fr-list li.-before").forEach((x) => x.classList.remove("-before"));
+    if (li) { e.preventDefault(); li.classList.add("-before"); }
   }
-
-  function onDragLeave(e) {
-    const t = e.target.closest && e.target.closest("[data-drop]");
-    if (t && !t.contains(e.relatedTarget)) {
-      t.classList.remove("-over");
-      if (springOn === t) { clearTimeout(springTimer); springOn = null; }
-    }
-  }
-
   function onDrop(e) {
-    if (frDrag != null) {
-      const li = e.target.closest && e.target.closest(".lbs-fr-list li");
-      const from = frDrag;
-      frDrag = null;
-      if (!li || !ui.fr) return;
-      e.preventDefault();
-      const to = +li.dataset.i;
-      const [m] = ui.fr.films.splice(from, 1);
-      ui.fr.films.splice(to, 0, m);
-      return renderFranchise();
-    }
-    const inv = !dragFolder && dragging && e.target.closest && e.target.closest(".lbs-tray, .lbs-pocket, .lbs-pocket-tab");
-    if (inv) { e.preventDefault(); const films = dragging; onDragEnd(); return holdFilms(films); }
-    if (dragFolder) {
-      const d = folderDrop(e), id = dragFolder;
-      e.preventDefault();
-      onDragEnd();
-      if (!d) return;
-      if (d.kind === "into") return reparentSub(id, d.t.dataset.id);
-      return reorderFolder(id, d.t.dataset.id, d.after);
-    }
-    const t = e.target.closest && e.target.closest("[data-drop]");
-    if (!dragging || !t) return;
+    const li = frDrag != null && e.target.closest && e.target.closest(".lbs-fr-list li");
+    const from = frDrag;
+    frDrag = null;
+    if (!li || !ui.fr) return;
     e.preventDefault();
-    const films = dragging;
-    onDragEnd();
-    moveFilms(films, t.dataset.drop);
+    const [m] = ui.fr.films.splice(from, 1);
+    ui.fr.films.splice(+li.dataset.i, 0, m);
+    renderFranchise();
   }
 
   // Right-click a film: Move to…
@@ -7465,14 +7238,6 @@
       if (any.classList.contains("lbs-lib-film") && libUI.msel.size > 1 && libUI.msel.has(any.dataset.slug)) return openFilmMenu(null, null, e.clientX, e.clientY, "lib");
       return openFilmMenu(any.dataset.slug, any.dataset.name || lib.names.get(any.dataset.slug) || any.dataset.slug, e.clientX, e.clientY);
     }
-    const src = e.target.closest && e.target.closest(".lbs-row");
-    if (!src || !src.dataset.slug) return;
-    e.preventDefault();
-    desk.moving = src.classList.contains("lbs-row") && desk.selected.has(src.dataset.slug) ? [...root.querySelectorAll(".lbs-row.-sel")].map(filmOf) : [filmOf(src)];
-    if (!desk.open) setDesk(true);
-    else renderDesk();
-    const f = $(".lbs-dq", root);
-    if (f) f.focus();
   }
 
   // Right-click a film (a spine, a row, a cover): what you can do with it.
@@ -7515,8 +7280,8 @@
         b("f-open", "Details") +
         (held ? b("f-return", "Take out of inventory") : b("f-hold", "Add to inventory", inStore ? "" : " disabled")) +
         b("f-jump", "Jump to section", inStore ? "" : " disabled") +
-        b("f-editx", "Edit") +
-        b("f-sort", "Sort") +
+        b("f-editx", "Edit box") +
+        b("f-sort", "Move to…") +
         (inStore && lib.place.get(slug) !== UNCAT_SUB ? b("f-uncat", "Uncategorize") : "") +
         b("f-fr", frFor(slug) ? `Franchise · ${esc(frFor(slug).name)}` : "Add to franchise", inStore ? "" : " disabled") +
         (ONE_STORE ? (inStore ? b("f-remove", "Remove from store") : b("f-addstore", "Add to store…")) : "");
@@ -7616,10 +7381,9 @@
     try { nativeColor.showPicker(); } catch { nativeColor.click(); }
   }
 
-  /* Drags of rows, folders and franchise films, done with the mouse rather
-   * than the browser's drag and drop (which can hang macOS when it goes
-   * wrong). It feeds the same handlers the native events used to. */
-  let mdnd = null; // { src, x, y, live, ghost, under }
+  /* That drag, done with the mouse rather than the browser's drag and drop
+   * (which can hang macOS when it goes wrong), feeding the handlers above. */
+  let mdnd = null; // { src, x, y, live, ghost }
   let swallowClick = false;
   const fakeDT = { setData() {}, setDragImage() {}, effectAllowed: "", dropEffect: "" };
   const dndEvent = (target, e) => ({ target, relatedTarget: null, clientX: e.clientX, clientY: e.clientY, dataTransfer: fakeDT, preventDefault() {} });
@@ -7643,20 +7407,16 @@
       if (Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) < 5) return;
       let stopped = false;
       onDragStart({ ...dndEvent(d.src, e), preventDefault() { stopped = true; } });
-      if (stopped || !(dragging || dragFolder || frDrag != null)) { mdnd = null; return; }
+      if (stopped || frDrag == null) { mdnd = null; return; }
       d.live = true;
-      const label = dragFolder ? nameOf(dragFolder) : frDrag != null ? "" : dragging.length > 1 ? `${fmt(dragging.length)} films` : titleOf(dragging[0][1]);
-      d.ghost = h("div", "lbs-ghost", esc(label || "↕"));
+      d.ghost = h("div", "lbs-ghost", "↕");
       document.body.append(d.ghost);
     }
     e.preventDefault();
     d.ghost.style.left = `${e.clientX + 12}px`;
     d.ghost.style.top = `${e.clientY + 10}px`;
     const under = document.elementFromPoint(e.clientX, e.clientY);
-    if (!under) return;
-    if (d.under && d.under !== under) onDragLeave({ ...dndEvent(d.under, e), relatedTarget: under });
-    d.under = under;
-    onDragOver(dndEvent(under, e));
+    if (under) onDragOver(dndEvent(under, e));
   });
   window.addEventListener("mouseup", (e) => {
     const d = mdnd;
@@ -7715,25 +7475,12 @@
     if (sp && !sp.hidden && !e.target.closest(".lbs-sortpick") && e.target !== wall.canvas) sp.hidden = true;
     // Menus close when you click anywhere else.
     root.querySelectorAll(".lbs-menu:not([hidden])").forEach((m) => {
-      if (!e.target.closest(".lbs-menu, [data-act=settings], [data-act=find-type], [data-act=lb-more]")) m.hidden = true;
+      if (!e.target.closest(".lbs-menu, [data-act=settings], [data-act=lb-more]")) m.hidden = true;
     });
     const lvr = !e.target.closest("button") && e.target.closest(".lbs-lv-row");
     if (lvr) { $(".lbs-lv-list", root)?.focus({ preventScroll: true }); return lvClickRow(lvr, e); }
-    const row = e.target.closest(".lbs-row");
-    if (row && !e.target.closest("a, button")) return selectRow(row, e);
-    const btn = e.target.closest("[data-act], [data-scope], [data-view], [data-mode]");
+    const btn = e.target.closest("[data-act], [data-view]");
     if (!btn || !root.contains(btn)) return;
-    if (btn.dataset.scope) {
-      desk.scope = btn.dataset.scope;
-      desk.shown = 150;
-      if (desk.scope === "all") searchAll();
-      else renderFilms();
-      return $(".lbs-fq", root)?.focus();
-    }
-    if (btn.dataset.mode) {
-      desk.mode = btn.dataset.mode;
-      return renderDesk();
-    }
     if (btn.dataset.view) {
       mine.view = btn.dataset.view;
       saveMine();
@@ -7753,6 +7500,11 @@
       const fs = btn.dataset.slug, fn = btn.dataset.name || (ui.film && ui.film.name) || fs;
       if (act === "f-close") return closeFilm();
       if (act === "f-open") return openFilm(fs, fn);
+      // filing from the details (see sortHTML)
+      if (act === "sort-to" && ui.film) return fileFilm(ui.film.slug, ui.film.name, btn.dataset.id);
+      if (act === "sort-skip" && ui.film) { const nx = queueNext(ui.film.slug); return nx && openNext(nx); }
+      if (act === "f-similar" && ui.film) { const { slug, name, queue, back } = ui.film; return openFilm(fs, fn, null, { slug, name, queue, back }); }
+      if (act === "f-back" && ui.film && ui.film.back) { const b = ui.film.back; return openFilm(b.slug, b.name, b.queue, b.back); }
       if (act === "lb-trailer") return openTrailer(btn.dataset.yt, btn.dataset.name);
       if (act === "tr-close") return closeTrailer();
       if (act === "f-lock") {
@@ -7809,7 +7561,7 @@
           libUI.anchor = fs;
           libUI.fsel = new Set();
           // one click previews the film on the left (as Details would)
-          if (!only) openFilm(fs, fn); else closeFilm();
+          if (!only) openFilm(fs, fn, { col: (btn.closest(".lbs-lib-col") || {}).dataset?.colid ?? null }); else closeFilm();
         }
         const m = libUI.msel;
         libUI.sel = m.size === 1 ? [...m][0] : null;
@@ -7821,7 +7573,6 @@
       if (act === "lib-mmove") return openMovePick([...libUI.msel]);
       if (act === "lib-mhold") { const films = [...libUI.msel]; deselectAll(); return holdFilms(films); }
       if (act === "lib-mremove") { const films = [...libUI.msel]; return ask(`Remove <b>${fmt(films.length)} films</b> from the store? (Search finds them again: Add to store.)`, () => { deselectAll(); removeFilms(films); }, "Remove"); }
-      if (act === "lib-unsel") { libUI.sel = null; lv.sel = new Set(); return renderLibrary(); }
       if (act === "lib-mode") { libUI.picking = null; lv.mode = btn.dataset.v; saveLv(); return renderLibrary(); }
       if (act === "lib-pick-cancel") { closeMovePick(); return renderLibrary(); }
       if (act === "lib-pick-go") {
@@ -7870,16 +7621,7 @@
         const where = lib.genres.has(did) || lib.cats.has(did) ? "Uncategorized" : `${nameOf(lib.subs.get(did)?.parent || lib.subs.get(did)?.cat)}${lib.subs.get(did)?.parent ? "" : " › General"}`;
         return ask(`Delete <b>${esc(nameOf(did))}</b>${lib.genres.has(did) ? " and every folder in it" : lib.cats.has(did) ? " and its subcats" : ""}?${n ? ` Its ${plural(n, "film")} go to ${esc(where)}.` : ""}`, () => deleteFolder(did), "Delete");
       }
-      if (act === "lib-move") {
-        const right = libUI.path[libUI.path.length - 1];
-        if (!libUI.sel || !right) return;
-        moveFilms([libUI.sel], right);
-        return renderLibrary();
-      }
-      if (act === "lib-fr") return libUI.sel && openFranchise(libUI.sel[0], libUI.sel[1]);
-      if (act === "lib-remove-now") { const sl = libUI.sel; libUI.sel = null; return sl && removeFilms([sl]); }
       if (act === "lib-ren") { e.stopPropagation(); libUI.renaming = btn.dataset.id; return renderLibrary(); }
-      if (act === "lib-remove") return libUI.sel && requestRemoval("film", libUI.sel[0], titleOf(libUI.sel[1]));
       if (act === "lib-jump") {
         const fo = libUI.focus;
         if (fo && fo.film) return jumpTo(fo.film[0], fo.film[1]);
@@ -7887,8 +7629,6 @@
         if (wall.level !== "wall") { wall.level = "wall"; showStage(); }
         return requestAnimationFrame(() => flyToFolder(right));
       }
-      if (act === "find-type") return toggleMenu(".lbs-find-types");
-      if (act === "find-as") { toggleMenu(".lbs-find-types", false); return $(".lbs-find-q", root)?.focus(); }
       if (act === "req-send") return sendAddition(btn);
       if (act === "lb-watch" || act === "lb-like" || act === "lb-wl" || act === "lb-block") return lbAction(act, btn);
       if (act === "lb-more") { const m = btn.parentElement.querySelector(".lbs-lb-menu"); if (m) { const was = m.hidden; root.querySelectorAll(".lbs-menu").forEach((x) => (x.hidden = true)); m.hidden = !was; if (!m.hidden) floatMenu(m, btn); } return; }
@@ -7947,11 +7687,6 @@
       for (const g of roomGenres()) H.walls[g] = { shelves: autoArrange(new Map([...all].filter(([, P]) => P.genre === g)), wall.plan.perRow).shelves };
       H.wall = { perRow: wall.plan.perRow };
     });
-    if (act === "rename") { e.stopPropagation(); edit.renaming = id; edit.deleting = null; return renderFolders(); }
-    if (act === "del") { e.stopPropagation(); edit.deleting = id; edit.renaming = null; return renderFolders(); }
-    if (act === "del-yes") return deleteFolder(id);
-    if (act === "del-no") { edit.deleting = null; return renderFolders(); }
-    if (act === "approve") { e.stopPropagation(); return approveFolder(id); }
     if (act === "h-undo") { undoHouse(); return toast("Undone."); }
     if (act === "h-save") return downloadHouse();
     if (act === "h-discard") {
@@ -8000,7 +7735,6 @@
     }
     if (act === "close") return leaveStore();
     if (act === "retry") return render();
-    if (act === "desk") return setDesk(!desk.open);
     if (act === "undo") {
       const t = $(".lbs-toast", root);
       const fn = t && t._undo;
@@ -8009,57 +7743,17 @@
       return;
     }
     if (act === "open" && edit.on && lib.cats.has(id) && inRoom(lib.cats.get(id).genre)) { edit.sel = id; drawSoon(); }
-    if (act === "open") {
-      if (!desk.open) {
-        desk.folder = id;
-        desk.folder = id;
-        return setDesk(true);
-      }
-      openFolder(id);
-      if (desk.mode === "store") requestAnimationFrame(() => flyToFolder(id));
-      return;
-    }
+    if (act === "open") return flyToFolder(id);
     if (act === "go-genre") return flyToFolder(id);
     if (act === "fit") return fit();
     if (act === "zoom-in" || act === "zoom-out") {
       const c = wall.canvas;
       return c && zoomAt(act === "zoom-in" ? 1.6 : 1 / 1.6, c.clientWidth / 2, c.clientHeight / 2);
     }
-    if (act === "up") {
-      const p = partsOf(desk.folder);
-      return openFolder(p.sub ? p.cat : p.cat ? p.genre : null);
-    }
-    if (act === "more") { desk.shown += 300; return renderFilms(); }
-    if (act === "add") { desk.adding = { level: btn.dataset.level, parent: btn.dataset.parent }; return renderFolders(); }
-    if (act === "cancel-move") { desk.moving = null; return renderDesk(); }
-    if (act === "move-here") { e.stopPropagation(); return desk.moving && moveFilms(desk.moving, id); }
-  }
-
-  function selectRow(row, e) {
-    const slug = row.dataset.slug;
-    const rows = [...root.querySelectorAll(".lbs-row")];
-    if (e.shiftKey && desk.anchor) {
-      const a = rows.findIndex((r) => r.dataset.slug === desk.anchor);
-      const b = rows.indexOf(row);
-      if (a >= 0) rows.slice(Math.min(a, b), Math.max(a, b) + 1).forEach((r) => desk.selected.add(r.dataset.slug));
-    } else if (e.metaKey || e.ctrlKey) {
-      if (desk.selected.has(slug)) desk.selected.delete(slug);
-      else desk.selected.add(slug);
-      desk.anchor = slug;
-    } else {
-      const only = desk.selected.size === 1 && desk.selected.has(slug);
-      desk.selected.clear();
-      if (!only) desk.selected.add(slug);
-      desk.anchor = slug;
-    }
-    rows.forEach((r) => {
-      const on = desk.selected.has(r.dataset.slug);
-      r.classList.toggle("-sel", on);
-      r.setAttribute("aria-selected", on);
-    });
   }
 
   function onInput(e) {
+    if (e.target.classList.contains("lbs-sort-q")) return renderFolderHits(e.target);
     if (e.target.classList.contains("lbs-lv-q")) { lv.q = e.target.value; lv.cursor = null; const l = $(".lbs-lv-list", root); if (l) l.scrollTop = 0; return renderLibrary(); }
     if (e.target.classList.contains("lbs-lv-gq")) { lv.more[e.target.dataset.g + ":q"] = e.target.value; return renderLibrary(); }
     if (e.target.classList.contains("lbs-lv-y")) { lv[e.target.dataset.y] = e.target.value.length === 4 || !e.target.value ? e.target.value : lv[e.target.dataset.y]; saveLv(); return renderLibrary(); }
@@ -8114,23 +7808,12 @@
       if (can) { can.dataset.tape = e.target.value; drawCanBig(can, can._poster || null, e.target.value, can._f); }
       return;
     }
-    if (e.target.classList.contains("lbs-fq")) {
-      desk.q = e.target.value;
-      if (desk.mode === "store" && desk.q) desk.mode = "list";
-      desk.shown = 150;
-      if (desk.scope === "all") searchAll();
-      else renderFilms();
-    } else if (e.target.classList.contains("lbs-dq")) {
-      desk.fq = e.target.value;
-      renderFolders();
-      e.target.focus();
-    }
   }
 
-  // Every box that names a folder (Library and sorting desk), new or renamed.
+  // Every box that names a folder in the Library, new or renamed.
   // Enter or Tab saves, Esc cancels, and a click anywhere else saves (onClick).
   // Nothing else ends an edit: losing the focus doesn't.
-  const NAME_BOXES = ".lbs-lib-rename, .lbs-lib-new-name, .lbs-rename, .lbs-new";
+  const NAME_BOXES = ".lbs-lib-rename, .lbs-lib-new-name";
   // Save (or drop) what's in a name box: the data and the edit state. The
   // caller redraws.
   function endName(inp, save) {
@@ -8143,14 +7826,6 @@
       const parent = libUI.adding;
       libUI.adding = null;
       if (parent && v) addFolder(inp.dataset.level, parent, v);
-    } else if (inp.classList.contains("lbs-rename")) {
-      const id = edit.renaming;
-      edit.renaming = null;
-      if (id && v) renameFolder(id, v);
-    } else if (inp.classList.contains("lbs-new")) {
-      const a = desk.adding;
-      desk.adding = null;
-      if (a && v) addFolder(a.level, a.parent, v);
     }
   }
   const redrawNames = () => { renderLibrary(); renderFolders(); };
@@ -8178,14 +7853,25 @@
       }
       return;
     }
-    if (e.target.classList.contains("lbs-fr-name") && e.key === "Enter") { e.preventDefault(); if (ui.fr && ui.fr.films.length > 1) saveFranchise(); return; }
-    if (e.target.classList.contains("lbs-dq") && e.key === "Enter") {
-      // Enter in folder search: open (or move into) the first match.
-      const first = $(".lbs-hits .lbs-folder", root);
-      if (!first) return;
-      e.preventDefault();
-      if (desk.moving) moveFilms(desk.moving, first.dataset.id);
-      else openFolder(first.dataset.id);
+    if (e.target.classList.contains("lbs-fr-name") && e.key === "Enter") { e.preventDefault(); if (ui.fr && ui.fr.films.length > 1) saveFranchise(); }
+    // Another folder…: arrows pick a match, Enter files the film there, Esc clears
+    if (e.target.classList.contains("lbs-sort-q")) {
+      const hits = [...e.target.closest(".lbs-sort").querySelectorAll(".lbs-sort-hits button")];
+      const at = hits.findIndex((b) => b.classList.contains("-on"));
+      if ((e.key === "ArrowDown" || e.key === "ArrowUp") && hits.length) {
+        e.preventDefault();
+        const n = (at + (e.key === "ArrowDown" ? 1 : -1) + hits.length) % hits.length;
+        hits.forEach((b, k) => b.classList.toggle("-on", k === n));
+      } else if (e.key === "Enter" && hits.length) {
+        e.preventDefault();
+        hits[Math.max(0, at)].click();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        e.target.value = "";
+        renderFolderHits(e.target);
+        e.target.blur();
+      }
     }
   }
 
@@ -8258,7 +7944,6 @@
     if (!root || root.hidden) return;
     const mod = e.metaKey || e.ctrlKey, inField = typing(document.activeElement);
     if (e.key === "Escape") {
-      if (desk.moving) { desk.moving = null; return renderDesk(); }
       if (inField) return document.activeElement.blur();
       const tr = $(".lbs-trailer", root);
       if (tr && !tr.hidden) return closeTrailer();
@@ -8271,6 +7956,15 @@
     if (inField) return;
     if (mod && !e.shiftKey && e.key.toLowerCase() === "z" && edit.undo.length) { e.preventDefault(); undoHouse(); return toast("Undone."); }
     if ((e.key === "/" && !mod) || (mod && e.key.toLowerCase() === "k")) { const q = $(".lbs-find-q", root); if (q) { e.preventDefault(); q.focus(); q.select(); } return; }
+    // A film's details are open: 1–3 file it in a suggested folder, F types
+    // another folder, N skips to the next film in its list.
+    const fv = ui.film && $(".lbs-filmview", root);
+    if (fv && !fv.hidden && !mod && !e.altKey) {
+      const k = e.key.toLowerCase();
+      const hit = k >= "1" && k <= "3" ? fv.querySelector(`.lbs-sort-go[data-k="${k}"]`) : k === "n" ? fv.querySelector(".lbs-sort-skip") : null;
+      if (hit) { e.preventDefault(); return hit.click(); }
+      if (k === "f" && fv.querySelector(".lbs-sort-q")) { e.preventDefault(); return fv.querySelector(".lbs-sort-q").focus(); }
+    }
     if (mod && e.key.toLowerCase() === "a" && libUI.open && lv.mode !== "list" && !(document.activeElement && document.activeElement.closest && document.activeElement.closest(".lbs-lv-list"))) {
       const col = $(".lbs-library .lbs-lib-col.-right", root);
       const side = "right";
