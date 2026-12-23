@@ -1449,17 +1449,18 @@
     const H = house();
     // Bays per row (fixed once a plan exists, so the wall doesn't reflow while you edit).
     let perRow = H.wall && H.wall.perRow;
+    const canvasAspect = () => { const c = wall.canvas; return c && c.clientWidth > 40 && c.clientHeight > 40 ? c.clientWidth / c.clientHeight : 1.4; };
     const totalShelves = Math.ceil([...sections.values()].reduce((n, P) => n + P.total, 0) / (CAP * 0.92));
     if (!perRow) {
       const bays = Math.max(1, Math.ceil(totalShelves / WU.shelves));
-      const c = wall.canvas;
-      const aspect = c && c.clientHeight ? c.clientWidth / c.clientHeight : 1.4;
+      const aspect = canvasAspect();
       let best = Infinity;
       for (let t = 1; t <= bays; t++) {
         const d = Math.abs(Math.log((t * (WU.bayW + WU.gap) + AISLE_W + AISLE_GAP) / (Math.ceil(bays / t) * ROW_H) / aspect));
         if (d < best) { best = d; perRow = t; }
       }
     }
+    perRow = Math.max(1, perRow || 1);
     // The room is one region per genre, in genre order, each its own run of
     // whole rows of bays with its own plan (house.walls[genre], in bays
     // counted from the start of that region). A genre without a plan: viewers
@@ -1615,8 +1616,7 @@
         }
         return cols;
       };
-      const c = wall.canvas;
-      const aspect = c && c.clientHeight ? c.clientWidth / c.clientHeight : 1.4;
+      const aspect = canvasAspect();
       let best = null;
       const total = blocks.reduce((n, B) => n + B.n, 0);
       for (let k = 1; k <= Math.max(1, blocks.length); k++) {
@@ -4058,7 +4058,7 @@
           originalLang: d.querySelector("h2.originalname")?.getAttribute("lang") || "",
           // What Letterboxd calls it: its genres, themes and mini-themes.
           ...(() => {
-            const g = d.querySelector("#tab-genres") || d;
+            const g = d.querySelector("#tab-panel-genres") || d;
             const names = (part) => [...new Set([...g.querySelectorAll(`a[href*="/films/${part}/"]`)].map((a) => a.textContent.trim()).filter(Boolean))];
             return { genres: names("genre"), themes: names("theme"), minis: names("mini-theme") };
           })(),
@@ -4255,7 +4255,7 @@
   function bearingsHTML(slug, det) {
     const F = buildFacts(), i = F && F.idx.get(slug);
     const names = (g) => (i != null && g && g.per[i] ? g.per[i].map((n) => g.names[n]) : []);
-    const chips = [...(det.minis || []).map((t) => ["", t]), ...names(F && F.tags).map((t) => ["-tag", t]), ...names(F && F.origin).map((t) => ["-where", t])];
+    const chips = [...(det.minis || []).map((t) => ["", t]), ...names(F && F.tags).slice(0, 6).map((t) => ["-tag", t]), ...names(F && F.origin).slice(0, 2).map((t) => ["-where", t])];
     const sim = (det.similar || []).slice(0, 6);
     return (
       (chips.length ? `<p class="lbs-fchips">${chips.map(([c, t]) => `<span class="${c}">${esc(t)}</span>`).join("")}</p>` : "") +

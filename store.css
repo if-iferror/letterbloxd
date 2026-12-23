@@ -7,7 +7,7 @@ html.lbs-open {
 .lbs-root {
   position: fixed;
   inset: 0;
-  z-index: 2147482000;
+  z-index: 2147483646; /* over everything on the page, sticky ads included */
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -1029,7 +1029,9 @@ html.lbs-open {
 .lbs-fwrap {
   position: relative;
   display: flex;
-  gap: 44px;
+  flex-wrap: wrap; /* too narrow for both: the details go under the box */
+  justify-content: center;
+  gap: 24px 44px;
   align-items: flex-start;
   width: min(900px, 92%);
   max-height: 88%;
@@ -1044,8 +1046,17 @@ html.lbs-open {
   flex: none;
   padding: 10px 10px 30px 40px;
 }
+/* a card too narrow for the box beside the details: a smaller box above them */
+.lbs-fwrap {
+  container-type: inline-size;
+}
+@container (max-width: 640px) {
+  .lbs-fbox {
+    zoom: 0.6;
+  }
+}
 .lbs-finfo {
-  flex: 1;
+  flex: 1 1 260px;
   min-width: 0;
   color: #9ab;
   font-size: 14px;
@@ -2735,7 +2746,7 @@ html.lbs-open {
   -webkit-user-drag: none;
 }
 .lbs-ghost {
-  z-index: 2147483000;
+  z-index: 2147483647;
   pointer-events: none;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
   white-space: nowrap;
@@ -3383,9 +3394,10 @@ html.lbs-open {
 
 /* The film preview beside a wide Library: a slim column, the box over the details */
 .lbs-lib-both .lbs-filmview { place-items: stretch; }
-.lbs-lib-both .lbs-filmview .lbs-fwrap { flex-direction: column; align-items: stretch; gap: 10px; width: 100%; height: 100%; max-height: none; overflow: auto; padding: 16px 18px 20px; border-radius: 0; box-shadow: none; box-sizing: border-box; }
+.lbs-lib-both .lbs-filmview .lbs-fwrap { flex-direction: column; flex-wrap: nowrap; justify-content: flex-start; align-items: stretch; gap: 10px; width: 100%; height: 100%; max-height: none; overflow: auto; padding: 16px 18px 20px; border-radius: 0; box-shadow: none; box-sizing: border-box; }
 .lbs-lib-both .lbs-filmview .lbs-fbox { align-self: center; flex: none; zoom: 0.72; padding: 10px 10px 24px 34px; }
-.lbs-lib-both .lbs-filmview .lbs-finfo { font-size: 13px; }
+.lbs-lib-both .lbs-filmview .lbs-finfo { flex: 1 0 auto; font-size: 13px; }
+.lbs-lib-both .lbs-filmview .lbs-fback { top: 2px; }
 .lbs-lib-both .lbs-filmview .lbs-finfo h2 { font-size: 21px; padding-right: 24px; }
 .lbs-lib-both .lbs-filmview .lbs-lb { min-width: 0; flex: 1; }
 
