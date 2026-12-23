@@ -1834,16 +1834,19 @@
   }
 
   // Glide the camera to a wall point at a zoom (instant with reduced motion).
-  function flyTo(x, y, z) {
-    const c = wall.canvas, cam = wall.cam;
-    const target = { z, x: x - c.clientWidth / 2 / z, y: y - c.clientHeight / 2 / z };
+  // Fly to zoom z with the wall point (x, y) in the middle, or, given a point
+  // on the screen (sx, sy), kept under it all the way in (as the wheel does),
+  // so a click steps in on what you clicked instead of pulling it away.
+  function flyTo(x, y, z, sx, sy) {
+    const c = wall.canvas, cam = wall.cam, pin = sx != null;
+    const at = (zz) => ({ z: zz, x: x - (pin ? sx : c.clientWidth / 2) / zz, y: y - (pin ? sy : c.clientHeight / 2) / zz });
+    const target = at(z);
     if (reduceMotion || wall.lite) { Object.assign(cam, target); return drawSoon(); }
     const from = { ...cam }, t0 = performance.now(), dur = 420;
     const step = (t) => {
       const k = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - k, 3);
-      cam.z = Math.exp(Math.log(from.z) + (Math.log(target.z) - Math.log(from.z)) * e);
-      cam.x = from.x + (target.x - from.x) * e;
-      cam.y = from.y + (target.y - from.y) * e;
+      const zz = Math.exp(Math.log(from.z) + (Math.log(target.z) - Math.log(from.z)) * e);
+      Object.assign(cam, pin ? at(zz) : { z: zz, x: from.x + (target.x - from.x) * e, y: from.y + (target.y - from.y) * e });
       draw();
       if (k < 1) requestAnimationFrame(step);
     };
@@ -3967,7 +3970,7 @@
       // Click from far or middle: step in toward that spot.
       if (clicked && wall.cam.z < NEAR) {
         const p = toWall(e.offsetX, e.offsetY);
-        flyTo(p.x, p.y, wall.cam.z < FAR ? 0.22 : 0.95);
+        flyTo(p.x, p.y, wall.cam.z < FAR ? 0.22 : 0.95, e.offsetX, e.offsetY);
       }
     }, off);
     c.addEventListener("mousemove", (e) => {
@@ -4232,8 +4235,9 @@
     const hits = folderHits(inp.value);
     box.innerHTML = hits.map((f, k) => `<button type="button" class="${k ? "" : "-on"}" data-act="sort-to" data-id="${esc(f.id)}">${esc(f.path)}</button>`).join("") || (inp.value.trim() ? `<p>No folder by that name.</p>` : "");
   }
-  // Short name for a folder: its last two levels.
-  const shortPath = (id) => pathOf(id).slice(-2).join(" › ");
+  // Short name for a folder: its last two levels that aren't "General"
+  // (Horror › General › General is just Horror).
+  const shortPath = (id) => { const p = pathOf(id); while (p.length > 1 && p[p.length - 1] === "General") p.pop(); return p.slice(-2).join(" › "); };
   function sortHTML(slug, det) {
     if (!lib.place.has(slug)) return "";
     const here = lib.place.get(slug), ready = !!ui.film.det;
@@ -4262,7 +4266,7 @@
       (sim.length
         ? `<div class="lbs-sim"><h4>Similar on Letterboxd</h4><div>${sim.map(([s, n]) => {
             const at = lib.place.get(s), p = at ? pathOf(at) : null;
-            return `<button type="button" class="lbs-sim-film" data-act="f-similar" data-slug="${esc(s)}" data-name="${esc(n)}" title="${esc(n)} · ${p ? esc(p.join(" › ")) : "not in the store"}"><img data-poster="${esc(s)}" alt=""><small>${p ? esc(p[p.length - 1]) : "–"}</small></button>`;
+            return `<button type="button" class="lbs-sim-film" data-act="f-similar" data-slug="${esc(s)}" data-name="${esc(n)}" title="${esc(n)} · ${p ? esc(p.join(" › ")) : "not in the store"}"><img data-poster="${esc(s)}" alt=""><small>${p ? esc(shortPath(at).split(" › ").pop()) : "–"}</small></button>`;
           }).join("")}</div></div>`
         : "")
     );
@@ -4750,7 +4754,7 @@
       const lvl = String(id).startsWith("fr:") ? null : id ? childLevel(id) : toHouse() ? "genre" : null;
       const adding = lvl && (id ? libUI.adding === id : libUI.adding === "@root");
       return (
-        `<div class="lbs-lib-col -${side === "right" ? "right" : "left"}" data-side="${side}" data-colid="${esc(id || "")}"><h5>${id ? esc(nameOf(id)) : "Genres"}${id ? `<small>${fmt(String(id).startsWith("fr:") ? k.films.length : lib.count.get(id) || 0)} films</small>` : ""}${String(id).startsWith("fr:") ? `<button type="button" class="lbs-frbadge" data-act="fr-open" data-fr="${esc(id.slice(3))}">Edit franchise</button>` : ""}</h5><ul>` +
+        `<div class="lbs-lib-col -${side === "right" ? "right" : "left"}" data-side="${side}" data-colid="${esc(id || "")}"><h5>${id ? esc(nameOf(id)) : "Genres"}${id ? `<small>${fmt(String(id).startsWith("fr:") ? k.films.length : lib.count.get(id) || 0)} films</small>` : ""}${side === "right" && id && !String(id).startsWith("fr:") && partsOf(id).genre !== UNCAT && (lib.count.get(id) || 0) > 0 && lib.count.get(id) <= 3000 ? `<button type="button" class="lbs-lib-like" data-act="lib-like" data-id="${esc(id)}" title="List the films most like the ones in here">More like these</button>` : ""}${String(id).startsWith("fr:") ? `<button type="button" class="lbs-frbadge" data-act="fr-open" data-fr="${esc(id.slice(3))}">Edit franchise</button>` : ""}</h5><ul>` +
         k.folders.map((f) => folderRow(f, side)).join("") +
         (lvl ? (adding ? `<li class="lbs-lib-new"><input type="text" class="lbs-lib-new-name" data-level="${lvl}" maxlength="40" placeholder="Name the new ${LEVEL_WORD[lvl]}"></li>` : `<li class="lbs-lib-add"><button type="button" data-act="lib-new">+ New ${LEVEL_WORD[lvl]}</button></li>`) : "") +
         (k.films.length ? (k.folders.length || lvl ? `<li class="lbs-lib-sep">${allow ? `${fmt(k.films.filter((f) => allow.has(f[0])).length)} of ` : ""}${plural(k.films.length, "film")}</li>` : "") + filmItems(id, k.films, side) : "") +
@@ -4776,7 +4780,7 @@
       `<div class="lbs-lib-head">` +
       `<button type="button" class="lbs-lib-up" data-act="lib-up" aria-label="Up a level" title="Up a level"${path.length ? "" : " disabled"}>${ICON_LEFT}</button>` + libModeHTML() +
       `<div class="lbs-lib-crumbs"><button type="button" data-act="lib-root">Library</button>${path.map((id, i) => `<i>›</i><button type="button" data-act="lib-to" data-i="${i}" data-drop="${esc(id)}" class="lbs-crumb">${esc(nameOf(id))}</button>`).join("")}</div>` +
-      (lv.mode === "both" ? `<button type="button" class="lbs-lib-nofilter${libUI.noFilter ? "" : " -on"}" data-act="lib-nofilter" title="${libUI.noFilter ? "The folders show every film. Click to let the list's filters narrow them." : "The list's filters narrow the folders. Click to show every film."}">Filtered</button>` : "") +
+      (lv.mode === "both" && (lvActive() || lv.q) ? `<button type="button" class="lbs-lib-nofilter${libUI.noFilter ? "" : " -on"}" data-act="lib-nofilter" title="${libUI.noFilter ? "The folders show every film. Click to let the list's filters narrow them." : "The list's filters narrow the folders. Click to show every film."}">Filtered</button>` : "") +
       `<button type="button" class="lbs-lib-x" data-act="lib" aria-label="Close the Library">${ICON_CLOSE}</button></div>` +
       (pick ? `<div class="lbs-lib-pick">Moving <b>${pick.films.length === 1 ? esc(titleOf(pick.films[0][1])) : `${fmt(pick.films.length)} films`}</b>: open the folder ${pick.films.length === 1 ? "it belongs" : "they belong"} in${edit.on ? ", or make one" : ", or make a new one"}.</div>` : "") +
       `<div class="lbs-lib-cols${ncols === 3 ? " -three" : ""}">` +
@@ -5612,27 +5616,36 @@
    * The folders a film's neighbours are in. Its neighbours: the films
    * Letterboxd shows as similar (read off its page), and the catalogue films
    * that share the most with it (Letterboxd's mini-themes and themes, the
-   * store's tags, TMDB keywords, director, country, decade, genre mix), each
-   * thing counting for more the rarer it is. Built once per catalogue: every
-   * film's things as numbers, and for each thing the films that have it. */
-  const NEAR_W = [3, 1, 2, 1, 2, 0.6, 0.6, 0.8]; // mini-theme, theme, tag, keyword, director, country, decade, genre
+   * store's tags, TMDB keywords, director, country, decade, genre mix,
+   * language, studio, short / TV / not out yet), each thing counting for more
+   * the rarer it is. Built once per catalogue: every film's things as
+   * numbers, and for each thing the films that have it. Each kind's weight:
+   * mini-theme, theme, tag, keyword, director, country, decade, genre, language, kind, studio */
+  const NEAR_W = [3, 1, 2, 1, 2, 0.6, 1, 0.8, 2.5, 4, 2];
   let nearIx = null;
   function nearIndex() {
     const F = buildFacts();
     if (!F) return null;
     if (nearIx && nearIx.F === F) return nearIx;
-    const C = F.cat, N = C.films.length;
-    const size = [F.mini.keys.length, F.theme.keys.length, F.tags ? F.tags.keys.length : 0, C.kw ? C.kw.length : 0, C.people ? C.people.length : 0, F.origin.keys.length, 30, 32];
+    const C = F.cat, N = C.films.length, thisYear = new Date().getFullYear();
+    const langs = new Map();
+    if (C.info) for (const x of C.info) { const l = x && (x[2] || x[3]); if (l && !langs.has(l)) langs.set(l, langs.size); }
+    const size = [F.mini.keys.length, F.theme.keys.length, F.tags ? F.tags.keys.length : 0, C.kw ? C.kw.length : 0, C.people ? C.people.length : 0, F.origin.keys.length, 30, 32, langs.size, 3, F.studio ? F.studio.keys.length : 0];
     const base = [];
     let total = 0;
     for (const n of size) { base.push(total); total += n; }
     const each = (i, fn) => {
       const put = (g, arr) => { if (arr) for (const v of arr) if (v < size[g]) fn(base[g] + v, g); };
       put(0, F.mini.per[i]); put(1, F.theme.per[i]); put(2, F.tags && F.tags.per[i]); put(3, C.fkw && C.fkw[i]);
-      put(4, C.info && C.info[i] && C.info[i][4]); put(5, F.origin.per[i]);
+      put(4, C.info && C.info[i] && C.info[i][4]); put(5, F.origin.per[i]); put(10, F.studio && F.studio.per[i]);
       const y = yearOf(C.films[i][1]);
       if (y >= 1900) fn(base[6] + Math.min(29, Math.floor((y - 1900) / 10)), 6);
       for (let b = 0, g = F.genre[i]; g; b++, g >>>= 1) if (g & 1) fn(base[7] + b, 7);
+      const l = C.info && C.info[i] && (C.info[i][2] || C.info[i][3]);
+      if (l) fn(base[8] + langs.get(l), 8);
+      if (F.short && F.short.has(i)) fn(base[9], 9);
+      if (F.tv && F.tv.has(i)) fn(base[9] + 1, 9);
+      if (!y || y > thisYear) fn(base[9] + 2, 9);
     };
     // for each thing, the films that have it (one array, cut up by `at`)
     const at = new Int32Array(total + 1), grp = new Uint8Array(total);
@@ -5651,22 +5664,86 @@
   // Catalogue films most like film i, plus any things read off its page:
   // [[index, similarity 0–1]], best first.
   function neighbours(i, extra) {
+    const X = nearIndex(), q = new Map((extra || []).map((f) => [f, 1]));
+    if (X && i != null) X.each(i, (f) => q.set(f, 1));
+    return nearest(q, i);
+  }
+  // Films most like a folder's (everything under it): each thing weighed by
+  // how many of its films have it. The folder's own films aren't listed.
+  function likeFolder(id) {
+    const X = nearIndex(), q = new Map(), own = new Set();
+    if (!X) return [];
+    for (const [s, sub] of lib.place) if (sub === id || sub.startsWith(id + "/")) { const i = X.F.idx.get(s); if (i != null) own.add(i); }
+    for (const i of own) X.each(i, (f) => q.set(f, (q.get(f) || 0) + 1 / own.size));
+    if (own.size >= 20) for (const [f, m] of q) if (m < 0.05) q.delete(f); // (one-offs)
+    return nearest(q).filter(([j]) => !own.has(j));
+  }
+  // The catalogue films closest to a set of things, each with a weight:
+  // [[index, similarity 0–1]], best first (leaving out film `skip`).
+  function nearest(q, skip) {
     const X = nearIndex();
     if (!X) return [];
-    const { at, post, w, norm, sc } = X, things = new Set(extra);
-    if (i != null) X.each(i, (f) => things.add(f));
+    const { at, post, w, norm, sc } = X, touched = [];
     let qn = 0;
-    const touched = [];
-    for (const f of things) {
-      const ww = w[f] * w[f];
-      qn += ww;
+    for (const [f, m] of q) {
+      const ww = w[f] * w[f] * m;
+      qn += ww * m;
       if (at[f + 1] - at[f] > 6000) continue; // too common to tell films apart
       for (let p = at[f]; p < at[f + 1]; p++) { const j = post[p]; if (!sc[j]) touched.push(j); sc[j] += ww; }
     }
     qn = Math.sqrt(qn) || 1;
     const out = [];
-    for (const j of touched) { if (j !== i) out.push([j, sc[j] / (qn * norm[j])]); sc[j] = 0; }
+    for (const j of touched) { if (j !== skip) out.push([j, sc[j] / (qn * norm[j])]); sc[j] = 0; }
     return out.sort((a, b) => b[1] - a[1]);
+  }
+  // What a folder's films have in common, trait by trait (not in English, a
+  // short, TV, a documentary, animated, made before 1960, not out yet). A film
+  // that breaks what nearly all of a folder's films share (a Finnish film for a
+  // folder that's all English, a short for one with none) is an unlikely fit:
+  // the house's own rules, read off its shelves.
+  const traitMemo = new WeakMap();
+  function houseTraits() {
+    let T = traitMemo.get(lib);
+    if (T) return T;
+    const F = buildFacts(), C = F.cat, thisYear = new Date().getFullYear();
+    const en = F.lang.keys.findIndex((k) => k === "en" || k === "english");
+    const bit = (g) => 1 << GENRES.findIndex(([x]) => x === g), DOC = bit("documentary"), ANIM = bit("animation");
+    const of = (i) => { // [known, has] bit masks
+      const y = yearOf(C.films[i][1]), l = F.lang.per[i], rt = F.runtime ? F.runtime(i) : 0;
+      let k = 0, h = 0;
+      [[l && l.length && en >= 0, l && !l.includes(en)], [F.short || rt, F.short ? F.short.has(i) : rt < 40], [F.tv, F.tv && F.tv.has(i)],
+        [1, F.genre[i] & DOC], [1, F.genre[i] & ANIM], [y, y < 1960], [1, !y || y > thisYear]]
+        .forEach(([kn, hv], t) => { if (kn) { k |= 1 << t; if (hv) h |= 1 << t; } });
+      return [k, h];
+    };
+    const per = new Map(); // folder (and its category, and genre) → [known, has] counts per trait
+    for (const [slug, sub] of lib.place) {
+      const i = F.idx.get(slug);
+      if (i == null) continue;
+      const [k, h] = of(i);
+      for (const id of upFrom(sub)) {
+        let e = per.get(id);
+        if (!e) per.set(id, (e = { known: new Uint32Array(7), has: new Uint32Array(7) }));
+        for (let t = 0; t < 7; t++) if ((k >> t) & 1) { e.known[t]++; if ((h >> t) & 1) e.has[t]++; }
+      }
+    }
+    traitMemo.set(lib, (T = { of, per }));
+    return T;
+  }
+  // a folder, its category and its genre
+  const upFrom = (sub) => { const c = lib.subs.get(sub)?.cat; return [sub, c, c && lib.cats.get(c)?.genre].filter(Boolean); };
+  // 1, less for each near-rule the film breaks (the folder's own, or, with too
+  // few films to tell, its category's or genre's)
+  function traitFit(sub, i) {
+    const T = i != null && houseTraits(), up = T ? upFrom(sub).map((id) => T.per.get(id)).filter(Boolean) : [];
+    if (!up.length) return 1;
+    const [k, h] = T.of(i);
+    let m = 1;
+    for (let t = 0; t < 7; t++) {
+      const e = (k >> t) & 1 && up.find((x) => x.known[t] >= 15);
+      if (e) { const s = e.has[t] / e.known[t]; if ((h >> t) & 1 ? s <= 0.08 : s >= 0.92) m *= 0.15; }
+    }
+    return m;
   }
   // Where a film might go: [{ id, score, like: [titles] }], best first. The
   // films Letterboxd calls similar count most; then the closest catalogue
@@ -5705,6 +5782,8 @@
         vote(sub, sim * (H.place[s2] ? 1.3 : 1), titleOf(X.C.films[j][1]));
       }
     }
+    // (a big folder gets votes just by being big)
+    for (const e of votes.values()) e.score *= traitFit(e.id, i) / Math.pow(Math.max(1, (lib.inSub.get(e.id) || []).length), 0.2);
     const list = [...votes.values()].sort((a, b) => b.score - a.score);
     memo.set(key, list);
     return list;
@@ -5881,10 +5960,13 @@
     const valsOf = (r, a) => (a.own ? r.d : r.v)[a.g.id] || [];
     const y0 = +lv.y0 || 0, y1 = +lv.y1 || 0;
     const q = fileKey(lv.q || "").trim();
+    // (the 500 most like it: past that it's mostly noise)
+    const like = likeOf(), F = like && buildFacts(), sim = like && new Map(likeFolder(like).slice(0, 500).filter(([, v]) => v >= 0.05).map(([j, v]) => [F.cat.films[j][0], v]));
     const counts = groups.map(() => new Map());
     const rows = [];
     for (const r of base) {
       if (q && !r.key.includes(q)) continue;
+      if (sim && !sim.has(r.slug)) continue;
       if ((y0 && (!r.year || r.year < y0)) || (y1 && (!r.year || r.year > y1))) continue;
       let fails = 0, failAt = -1;
       for (let k = 0; k < act.length; k++) {
@@ -5902,7 +5984,7 @@
       rows.push(r);
       for (let k = 0; k < act.length; k++) { const c = counts[k]; for (const v of valsOf(r, act[k])) c.set(v, (c.get(v) || 0) + 1); }
     }
-    const cmp = lv.sort === "title" ? (a, b) => titleCmp(a.name, b.name) : lv.sort === "year" ? (a, b) => (b.year || 0) - (a.year || 0) || a.i - b.i : lv.sort === "rating" ? (a, b) => (b.rating || 0) - (a.rating || 0) || a.i - b.i : (a, b) => a.i - b.i;
+    const cmp = sim ? (a, b) => sim.get(b.slug) - sim.get(a.slug) : lv.sort === "title" ? (a, b) => titleCmp(a.name, b.name) : lv.sort === "year" ? (a, b) => (b.year || 0) - (a.year || 0) || a.i - b.i : lv.sort === "rating" ? (a, b) => (b.rating || 0) - (a.rating || 0) || a.i - b.i : (a, b) => a.i - b.i;
     rows.sort(cmp);
     return { groups, counts, rows };
   }
@@ -5935,6 +6017,8 @@
     });
     return g2.join("");
   }
+  // "Most like" a folder, as the list's order (while that folder is there)
+  const likeOf = () => { const id = lv.sort.startsWith("like:") && lv.sort.slice(5); return id && (lib.subs.has(id) || lib.cats.has(id) || lib.genres.has(id)) ? id : null; };
   const lvActive = () => Object.values(lv.f).reduce((n, st) => n + Object.keys(st).length, 0) + (lv.y0 ? 1 : 0) + (lv.y1 ? 1 : 0);
 
   function renderListView(box) {
@@ -5956,7 +6040,7 @@
       $(".lbs-lv-q", box).value = lv.q;
     }
     lvChrome(box);
-    $(".lbs-lv-sort", box).innerHTML = [["pop", "Popular"], ["rating", "Rating"], ["title", "Title"], ["year", "Year"]].map(([v, l]) => `<button type="button" data-act="lv-sort" data-v="${v}" class="${lv.sort === v ? "-on" : ""}">${l}</button>`).join("");
+    $(".lbs-lv-sort", box).innerHTML = [["pop", "Popular"], ["rating", "Rating"], ["title", "Title"], ["year", "Year"], ...(likeOf() ? [[lv.sort, `Like ${esc(nameOf(likeOf()))}`]] : [])].map(([v, l]) => `<button type="button" data-act="lv-sort" data-v="${v}" class="${lv.sort === v ? "-on" : ""}">${l}</button>`).join("");
     const nAct = lvActive();
     $(".lbs-lv-ftoggle", box).innerHTML = `Filters${nAct ? ` <em>${nAct}</em>` : ""} ${lv.showFilters ? "▴" : "▾"}`;
     const fl = $(".lbs-lv-filters", box);
@@ -6036,20 +6120,12 @@
   const lvFilms = () => [...lv.sel].filter((x) => lib.place.has(x)).map((x) => [x, lib.names.get(x) || x]);
   function lvFoot(box) {
     const foot = $(".lbs-lib-foot", box);
-    const n = lv.sel.size;
-    if (n > 1 || (n === 1 && lv.selecting)) {
-      foot.innerHTML = `<div class="lbs-lib-acts"><b class="lbs-lv-n">${fmt(n)} selected</b>` +
-        `<button type="button" class="-go" data-act="lv-move">Move to…</button>` +
-        `<button type="button" data-act="lv-hold">Add to inventory</button>` +
-        `<button type="button" class="-link" data-act="lv-clear">Deselect</button></div>`;
-      return;
-    }
-    const sel = libUI.sel;
-    if (n === 1 && !(sel && ui.film && ui.film.slug === sel[0])) {
-      foot.innerHTML = `<div class="lbs-lib-acts"><b class="lbs-lv-n">1 selected</b><button type="button" class="-go" data-act="lv-move">Move to…</button><button type="button" data-act="lv-hold">Add to inventory</button><button type="button" class="-link" data-act="lv-clear">Deselect</button></div>`;
-      return;
-    }
-    foot.innerHTML = `<div class="lbs-lib-acts">${FOOT_TIP(n === 1)}</div>`;
+    const n = lv.sel.size, sel = libUI.sel, shown = n === 1 && !lv.selecting && sel && ui.film && ui.film.slug === sel[0];
+    // (beside the folders, which have the same tip, a list with nothing to act on shows none)
+    foot.hidden = !(n && !shown) && lv.mode === "both";
+    foot.innerHTML = n && !shown
+      ? `<div class="lbs-lib-acts"><b class="lbs-lv-n">${fmt(n)} selected</b><button type="button" class="-go" data-act="lv-move">Move to…</button><button type="button" data-act="lv-hold">Add to inventory</button><button type="button" class="-link" data-act="lv-clear">Deselect</button></div>`
+      : `<div class="lbs-lib-acts">${FOOT_TIP(shown)}</div>`;
   }
   function lvSetSel(set) {
     lv.sel = set;
@@ -7574,6 +7650,7 @@
       if (act === "lib-mhold") { const films = [...libUI.msel]; deselectAll(); return holdFilms(films); }
       if (act === "lib-mremove") { const films = [...libUI.msel]; return ask(`Remove <b>${fmt(films.length)} films</b> from the store? (Search finds them again: Add to store.)`, () => { deselectAll(); removeFilms(films); }, "Remove"); }
       if (act === "lib-mode") { libUI.picking = null; lv.mode = btn.dataset.v; saveLv(); return renderLibrary(); }
+      if (act === "lib-like") { libUI.picking = null; lv.sort = `like:${btn.dataset.id}`; if (lv.mode === "folders") lv.mode = "both"; lv.cursor = null; saveLv(); return renderLibrary(); }
       if (act === "lib-pick-cancel") { closeMovePick(); return renderLibrary(); }
       if (act === "lib-pick-go") {
         const right = libUI.path[libUI.path.length - 1], pk = libUI.picking;

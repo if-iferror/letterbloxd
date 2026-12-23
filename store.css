@@ -2518,6 +2518,7 @@ html.lbs-open {
   text-transform: uppercase;
 }
 .lbs-lib-col h5 small {
+  margin-left: auto;
   color: #678;
   font-weight: 600;
   letter-spacing: 0;
@@ -2687,6 +2688,13 @@ html.lbs-open {
 }
 .lbs-lib-acts .lbs-lib-tip {
   flex: 1 1 100%;
+}
+.lbs-lib-tip kbd {
+  padding: 0 4px;
+  border: 1px solid #3a4552;
+  border-radius: 3px;
+  color: #cde;
+  font: 600 11px Arial, sans-serif;
 }
 .lbs-lib-up {
   order: -1;
@@ -3242,6 +3250,18 @@ html.lbs-open {
 .lbs-lib-col h5 .lbs-frbadge {
   float: right;
 }
+.lbs-lib-like {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #40bcf4;
+  font: 600 11px Arial, sans-serif;
+  letter-spacing: 0;
+  text-transform: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.lbs-lib-like:hover { text-decoration: underline; }
 .lbs-find-list li.-fr b {
   color: #d9ccff;
 }
@@ -3548,9 +3568,6 @@ html.lbs-open {
 .lbs-lib-row.lbs-folder:hover:has(.lbs-lib-ren) > b { visibility: hidden; }
 .lbs-lib-row.lbs-folder > .lbs-lib-del:hover { background: #6b2420; color: #fff; }
 .lbs-lib-row.lbs-folder > .lbs-lib-ren:hover { background: #3a4552; color: #fff; }
-/* The Library's footer keeps one height whatever it shows (a tip, a picked
-   film, a count), so the list above doesn't jump as you click */
-.lbs-lib-foot { box-sizing: border-box; min-height: 112px; }
 @keyframes lbs-rise { from { transform: translateY(100%); } to { transform: none; } }
 /* a folder just renamed: a moment's highlight where it now sorts */
 .lbs-lib-row.lbs-folder.-flash { animation: lbs-flash 1.1s ease-out; }
