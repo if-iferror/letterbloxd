@@ -551,6 +551,7 @@ html.lbs-open {
   min-width: 120px;
 }
 .lbs-editbar button,
+.lbs-editbar .lbs-restore,
 .lbs-tray-top button {
   padding: 4px 9px;
   border: 0;
@@ -561,6 +562,7 @@ html.lbs-open {
   cursor: pointer;
 }
 .lbs-editbar button:hover:not([disabled]),
+.lbs-editbar .lbs-restore:hover,
 .lbs-tray-top button:hover {
   background: #384350;
   color: #fff;

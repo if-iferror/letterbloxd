@@ -1141,6 +1141,12 @@
     renderLibrary();
   }
 
+  // A new category in the plan. The stocked genre's go on the wall, before its General.
+  function putCat(H, id, cat) {
+    H.cats[id] = cat;
+    const rest = `${STOCKED}/rest`;
+    if (cat.genre === STOCKED) H.order = [...new Set([...(lib.genres.get(STOCKED)?.cats || []), ...H.order, id])].filter((x) => x !== rest).concat(rest);
+  }
   function addFolder(level, parent, name) {
     name = name.trim().replace(/\s+/g, " ");
     if (!name) return;
@@ -1158,7 +1164,7 @@
     if (toHouse()) {
       const hid = freshId(`${parent}/h-${slugify(name)}`);
       houseEdit(`Added “${name}”.`, (H) => {
-        if (level === "cat") { H.cats[hid] = { genre: parent, name }; if (parent === STOCKED) H.order = [...(lib.genres.get(STOCKED)?.cats || []).filter((c) => !/\/rest$/.test(c)), hid, `${STOCKED}/rest`]; }
+        if (level === "cat") putCat(H, hid, { genre: parent, name });
         else if (level === "niche") H.subs[hid] = { cat: lib.subs.get(parent).cat, parent, name };
         else H.subs[hid] = { cat: parent, name };
       });
@@ -4498,7 +4504,7 @@
       chk("autoCollapse", mine.autoCollapse !== false, "Auto collapse", "Closes when you click somewhere else") +
       `<h6>Your store</h6>` +
       `<p class="lbs-menu-note">Your shelves, picks and inventory live in this browser. Back them up before clearing your browser's data.</p>` +
-      `<div class="lbs-menu-btns"><button type="button" data-act="mine-save">Back up</button><label class="lbs-restore">Restore<input type="file" accept="application/json,.json" class="lbs-restore-file" hidden></label></div>` +
+      `<div class="lbs-menu-btns"><button type="button" data-act="mine-save">Back up</button>${filePick("Restore")}</div>` +
       (DEV_TOOLS ? `<h6>Developer</h6><div class="lbs-menu-btns"><button type="button" data-act="logo-build">${logoJob.running ? `Logos ${fmt(logoJob.done)} / ${fmt(logoJob.total)}` : "Logo builder…"}</button><button type="button" data-act="cat-build">${catJob.running ? "Catalogue: running" : "Catalogue builder…"}</button></div>` : "");
   }
   // Formats: each on or off, each with the last year it covers. The last one
@@ -4553,23 +4559,50 @@
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   }
-  function restoreMine(file) {
-    const rd = new FileReader();
-    rd.onload = () => {
-      let data;
-      try { data = JSON.parse(rd.result); } catch { return toast("That file isn't a LetterBloxd backup."); }
-      if (!data || data.kind !== "my-store" || !data.mine) return toast("That file isn't a LetterBloxd backup.");
-      ask(`Replace your store with the backup from <b>${esc(String(data.at || "").slice(0, 10))}</b>?`, () => {
-        mine = { place: {}, cats: {}, subs: {}, recent: [], view: "community", sort: {}, held: [], colors: {}, wash: {}, ...data.mine };
-        saveMine();
-        for (const k of Object.keys(logoPicks)) delete logoPicks[k];
-        Object.assign(logoPicks, data.logoPicks || {});
-        writeJSON(LOGO_PICK_KEY, logoPicks);
-        refresh();
-        toast("Your store is back.");
-      }, "Yes, restore");
-    };
-    rd.readAsText(file);
+  const filePick = (label) => `<label class="lbs-restore">${label}<input type="file" accept="application/json,.json" class="lbs-restore-file" hidden></label>`;
+  // A file you pick (Settings, or the dev bar) says itself what it is: a
+  // backup of your store, a downloaded plan, or a list of moves.
+  async function openFile(file) {
+    let d = null;
+    try { d = JSON.parse(await file.text()); } catch { /* not JSON: said below */ }
+    if (d && d.kind === "my-store" && d.mine) return restoreMine(d);
+    if (d && toHouse() && d.kind === "house-moves") return loadMoves(d);
+    if (d && toHouse() && d.cats && d.place) return ask(`Replace the whole plan with the one from <b>${esc(d.at || "this file")}</b>?`, () => houseEdit("Loaded the plan.", (H) => { for (const k in H) delete H[k]; Object.assign(H, fullHouse(d)); }), "Yes, replace");
+    toast("That file isn't a LetterBloxd backup, plan or list of moves.");
+  }
+  function restoreMine(data) {
+    ask(`Replace your store with the backup from <b>${esc(String(data.at || "").slice(0, 10))}</b>?`, () => {
+      mine = { place: {}, cats: {}, subs: {}, recent: [], view: "community", sort: {}, held: [], colors: {}, wash: {}, ...data.mine };
+      saveMine();
+      for (const k of Object.keys(logoPicks)) delete logoPicks[k];
+      Object.assign(logoPicks, data.logoPicks || {});
+      writeJSON(LOGO_PICK_KEY, logoPicks);
+      refresh();
+      toast("Your store is back.");
+    }, "Yes, restore");
+  }
+  /* A list of moves made outside the store: { title, cats, subs, names, drop,
+   * moves: [[to, from, [slug]]] }. A film moves only if it's still in `from`:
+   * one you've moved, locked or picked up since stays where you put it. One
+   * edit, so one Undo. */
+  function loadMoves(d) {
+    const held = new Set(house().held.map(([x]) => x)), go = new Map();
+    let stay = 0;
+    for (const [to, from, slugs] of d.moves) for (const x of slugs) { if (lib.place.get(x) === from && !held.has(x) && !lockBlocks(x, to)) go.set(x, to); else stay++; }
+    if (!go.size) return toast(`${d.title}: nothing left to move.`);
+    const cats = Object.entries(d.cats || {}).filter(([id]) => !lib.cats.has(id));
+    ask(
+      `<b>${esc(d.title)}</b>: move ${plural(go.size, "film")}${cats.length ? ` and add ${plural(cats.length, "folder")}` : ""}?` + (stay ? `<br><small>${fmt(stay)} you’ve moved, locked or picked up since will stay put.</small>` : ""),
+      () => houseEdit(`${d.title}: moved ${plural(go.size, "film")}.`, (H) => {
+        for (const [id, c] of cats) putCat(H, id, c);
+        for (const [id, c] of Object.entries(d.subs || {})) if (!lib.subs.has(id)) H.subs[id] = c;
+        for (const [id, name] of Object.entries(d.names || {})) putName(H, id, name);
+        for (const [x, to] of go) H.place[x] = [to, lib.names.get(x) || x];
+        // folders to close, once nothing is left in them
+        for (const id of d.drop || []) if (![...lib.place].some(([x, at]) => `${at}/`.startsWith(`${id}/`) && !go.has(x))) dropFolder(H, id);
+      }),
+      "Yes, move them"
+    );
   }
 
   function openUncategorized() {
@@ -6594,7 +6627,7 @@
     bar.innerHTML =
       `<b>Dev mode</b><span>${pending ? "Unpublished changes in this browser" : "No changes yet"}</span>` +
       `<button type="button" data-act="h-undo"${edit.undo.length ? "" : " disabled"}>Undo</button>` +
-      `<button type="button" data-act="h-save"${pending ? "" : " disabled"}>Download plan</button>` +
+      `<button type="button" data-act="h-save"${pending ? "" : " disabled"}>Download plan</button>${filePick("Load…")}` +
       `<button type="button" data-act="h-discard"${pending ? "" : " disabled"}>Discard</button>`;
   }
 
@@ -6990,25 +7023,25 @@
     const was = nameOf(id);
     if (edit.sel === id) edit.sel = null;
     if (libUI.path.some((x) => x === id || String(x).startsWith(id + "/"))) libUI.path = libUI.path.slice(0, libUI.path.findIndex((x) => x === id || String(x).startsWith(id + "/")));
-    houseEdit(`Deleted “${was}”.`, (H) => {
-      if (H.genres && H.genres[id]) delete H.genres[id];
-      else if (H.cats[id]) delete H.cats[id];
-      else if (H.subs[id]) delete H.subs[id];
-      else if (!H.hidden.includes(id)) H.hidden.push(id);
-      H.order = H.order.filter((x) => x !== id);
-    });
+    houseEdit(`Deleted “${was}”.`, (H) => dropFolder(H, id));
+  }
+  function dropFolder(H, id) {
+    if (H.genres && H.genres[id]) delete H.genres[id];
+    else if (H.cats[id]) delete H.cats[id];
+    else if (H.subs[id]) delete H.subs[id];
+    else if (!H.hidden.includes(id)) H.hidden.push(id);
+    H.order = H.order.filter((x) => x !== id);
   }
 
   function renameFolder(id, name) {
     name = String(name || "").trim().replace(/\s+/g, " ");
     if (!name || name === nameOf(id)) return;
     if (String(id).startsWith("fr:")) return renameFranchise(id.slice(3), name);
-    houseEdit(`Renamed to “${name}”.`, (H) => {
-      if (H.genres && H.genres[id]) H.genres[id] = { ...H.genres[id], name };
-      else if (H.cats[id]) H.cats[id] = { ...H.cats[id], name };
-      else if (H.subs[id]) H.subs[id] = { ...H.subs[id], name };
-      H.names[id] = name;
-    });
+    houseEdit(`Renamed to “${name}”.`, (H) => putName(H, id, name));
+  }
+  function putName(H, id, name) {
+    for (const set of [H.genres, H.cats, H.subs]) if (set && set[id]) set[id] = { ...set[id], name };
+    H.names[id] = name;
   }
   /* Dropping into a Library list. A line shows where the drop lands: in a
    * franchise (hand-ordered) exactly where you let go; in any other folder at
@@ -7861,7 +7894,7 @@
       if (key === "hideBlocked" || key === "overlay" || key === "noDates") drawSoon();
       return;
     }
-    if (e.target.classList.contains("lbs-restore-file")) { const f = e.target.files && e.target.files[0]; e.target.value = ""; if (f) restoreMine(f); return; }
+    if (e.target.classList.contains("lbs-restore-file")) { const f = e.target.files && e.target.files[0]; e.target.value = ""; if (f) openFile(f); return; }
     if (e.target.classList.contains("lbs-f-wash") || e.target.classList.contains("lbs-f-washc")) {
       const ws = e.target.dataset.slug, pane = e.target.closest(".lbs-fpane");
       const on = pane.querySelector(".lbs-f-wash").checked, col = pane.querySelector(".lbs-f-washc").value;
