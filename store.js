@@ -444,8 +444,7 @@
     mineReady = !mine._idb;
     delete mine._idb;
     synced[MINE_KEY] = Math.max(mine._at || 0, savedAt(MINE_KEY));
-    if (mine.lv) Object.assign(lv, { mode: mine.lv.mode || lv.mode, f: mine.lv.f || {}, all: mine.lv.all || {}, y0: mine.lv.y0 || "", y1: mine.lv.y1 || "", sort: mine.lv.sort || "pop", showFilters: !mine.lv.hideFilters });
-    if (mine.lv) { libUI.noFilter = !!mine.lv.noFilter; if (Array.isArray(mine.lv.path) && mine.lv.path.length) libUI.path = mine.lv.path.slice(); }
+    if (mine.lv) { Object.assign(lv, lvSaved()); libUI.noFilter = !!mine.lv.noFilter; if (Array.isArray(mine.lv.path) && mine.lv.path.length) libUI.path = mine.lv.path.slice(); }
     houseLocal = await restoreBig(HOUSE_KEY, houseLocal);
     synced[HOUSE_KEY] = Math.max((houseLocal && houseLocal._at) || 0, savedAt(HOUSE_KEY));
     await mergeMineIntoHouse();
@@ -4262,7 +4261,7 @@
     const chips = [...(det.minis || []).map((t) => ["", t]), ...names(F && F.tags).slice(0, 6).map((t) => ["-tag", t]), ...names(F && F.origin).slice(0, 2).map((t) => ["-where", t])];
     // (for many films Letterboxd lists none: then the store's own closest, once its page is read)
     let sim = (det.similar || []).slice(0, 6), head = "Similar on Letterboxd";
-    if (!sim.length && ui.film.det && i != null) { sim = neighbours(i, []).map(([j]) => F.cat.films[j]).filter(([s]) => lib.place.has(s)).slice(0, 6); head = "Closest in the store"; }
+    if (!sim.length && ui.film.det && i != null) { sim = neighbours(i, []).filter(([j, v]) => v >= 0.12 && (lib.place.get(F.cat.films[j][0]) || UNCAT_SUB) !== UNCAT_SUB).slice(0, 6).map(([j]) => F.cat.films[j]); head = "Closest on the shelves"; }
     return (
       (chips.length ? `<p class="lbs-fchips">${chips.map(([c, t]) => `<span class="${c}">${esc(t)}</span>`).join("")}</p>` : "") +
       (sim.length
@@ -4849,13 +4848,12 @@
    * masse (bubbles; Shift/Cmd/Option-click; Shift-arrows) and move them
    * all at once. */
   const LV_ROW = 34;
+  // The list's saved settings. f: group -> { value: 1 | -1 }; all: group ->
+  // true when its included chips must ALL match (AND), not any (OR).
+  const lvSaved = (m = mine.lv || {}) => ({ mode: m.mode || "folders", f: m.f || {}, all: m.all || {}, y0: m.y0 || "", y1: m.y1 || "", sort: m.sort || "pop", showFilters: !m.hideFilters });
   const lv = {
-    mode: (mine.lv && mine.lv.mode) || "folders",
-    f: (mine.lv && mine.lv.f) || {}, // group -> { value: 1 | -1 }
-    all: (mine.lv && mine.lv.all) || {}, // group -> true: its included chips must ALL match (AND), not any (OR)
-    y0: (mine.lv && mine.lv.y0) || "", y1: (mine.lv && mine.lv.y1) || "",
-    sort: (mine.lv && mine.lv.sort) || "pop",
-    q: "", showFilters: !(mine.lv && mine.lv.hideFilters), more: {}, open: new Set(),
+    ...lvSaved(),
+    q: "", more: {}, open: new Set(),
     sel: new Set(), selecting: false, anchor: null, cursor: null,
     base: null, baseKey: null, rows: [], pos: new Map(),
   };
