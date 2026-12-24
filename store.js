@@ -4497,9 +4497,9 @@
    * With star, it's starred there (from and to the same: starred where it is).
    * One edit, so one Undo. */
   function loadMoves(d) {
-    const held = new Set(house().held.map(([x]) => x)), go = new Map();
+    const held = new Set(house().held.map(([x]) => x)), go = new Map(), was = (catalogue && catalogue.was) || {};
     let stay = 0;
-    for (const [to, from, slugs, star] of d.moves) for (const x of slugs) { if (lib.place.get(x) === from && !held.has(x) && !isStar(x)) go.set(x, [to, star, to !== from]); else stay++; }
+    for (const [to, from, slugs, star] of d.moves) for (const s of slugs) { const x = Object.hasOwn(was, s) ? was[s] : s; if (lib.place.get(x) === from && !held.has(x) && !isStar(x)) go.set(x, [to, star, to !== from]); else stay++; }
     const said = house().meanings, told = Object.entries(d.meanings || {}).filter(([k, v]) => said[k] !== v), cats = Object.entries(d.cats || {}).filter(([id]) => !lib.cats.has(id));
     if (!go.size && !told.length) return toast(`${d.title}: nothing left to do.`);
     const moving = [...go.values()].filter((x) => x[2]).length, starring = go.size - moving;
