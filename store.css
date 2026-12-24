@@ -438,7 +438,8 @@ html.lbs-open {
   font-size: 13px;
 }
 
-.lbs-logopick a {
+.lbs-logopick a,
+.lbs-logobuild a {
   color: #40bcf4 !important;
 }
 .lbs-logobuild {
@@ -451,6 +452,24 @@ html.lbs-open {
 }
 .lbs-logobuild p.-err {
   color: #ff8a80;
+}
+.lbs-cat-now ul {
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+.lbs-cat-now li {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 3px 0;
+  color: #def;
+}
+.lbs-cat-now li.-done {
+  color: #678;
+}
+.lbs-cat-now li span {
+  font-variant-numeric: tabular-nums;
 }
 .lbs-logobuild label {
   display: flex;

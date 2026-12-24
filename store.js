@@ -577,16 +577,21 @@
       .then((j) => { if (!useCatalogue(j)) catState = "none"; })
       .catch(() => { catState = "none"; });
   }
-  function useCatalogue(j) {
-    if (!j || !Array.isArray(j.films)) return false;
+  function readCatalogue(j) {
+    if (!j || !Array.isArray(j.films)) return null;
     const lists = new Map();
     for (const [key, [name, gaps]] of Object.entries(j.lists || {})) {
       let i = -1;
       lists.set(key, { name, set: new Set(gaps.map((d) => (i += d))) });
     }
-    catalogue = { at: j.at, films: j.films, lists, info: Array.isArray(j.info) ? j.info : null, people: j.people || [], langNames: j.langNames || {}, kw: Array.isArray(j.kw) ? j.kw.map((x) => x.replace(/\s+/g, " ").trim()) : null, fkw: Array.isArray(j.fkw) ? j.fkw : null,
+    return { at: j.at, films: j.films, lists, info: Array.isArray(j.info) ? j.info : null, people: j.people || [], langNames: j.langNames || {}, kw: Array.isArray(j.kw) ? j.kw.map((x) => x.replace(/\s+/g, " ").trim()) : null, fkw: Array.isArray(j.fkw) ? j.fkw : null,
       co: j.co || null, fco: j.fco || null, cast: j.cast || null, fcast: j.fcast || null, certs: j.certs || null, fcert: j.fcert || null, fage: Array.isArray(j.fage) ? j.fage : null, views: Array.isArray(j.views) ? j.views : null, frel: Array.isArray(j.frel) ? j.frel : null,
-      torder: Array.isArray(j.torder) && j.torder.length === j.films.length ? j.torder : null, fr: Array.isArray(j.fr) ? j.fr : null, sim: Array.isArray(j.sim) ? j.sim : null };
+      torder: Array.isArray(j.torder) && j.torder.length === j.films.length ? j.torder : null, fr: Array.isArray(j.fr) ? j.fr : null, sim: Array.isArray(j.sim) ? j.sim : null, tmdb: j.tmdb || null, was: j.was || {} };
+  }
+  function useCatalogue(j) {
+    const C = readCatalogue(j);
+    if (!C) return false;
+    catalogue = C;
     seedRanks(catalogue);
     catState = "ready";
     return true;
@@ -2013,39 +2018,43 @@
   const SUGGEST_KEY = `${NS}:store:suggest:v1`;
   const TMDB_KEY = `${NS}:dev:tmdb`; // the developer's own key, this browser only
   /* A TMDB request, as every builder makes it: your key (a long one is a v4
-   * token, sent as a header), waiting out rate limits, a refused key said
-   * plainly. Resolves to the JSON; null when TMDB has nothing; undefined when
-   * it kept saying "too many requests" (try that film again another run).
-   * o: tries (429s to wait out, 5), badKey (the 401 message), strict (throw
-   * on anything else), paused (stop when it says so), count (each request). */
-  const BAD_KEY = "TMDB didn't accept your key (Logo builder › Forget key, then paste it again).";
-  async function tmdb(key, path, params, o = {}) {
-    const bearer = key.length > 40, tries = o.tries ?? 5;
+   * token, sent as a header), waiting out rate limits and dropped
+   * connections. Resolves to the JSON; throws "TMDB 404" and so on.
+   * o: paused (stop when it says so), count (each request). */
+  async function tmdb(path, params, o = {}) {
+    const key = readJSON(TMDB_KEY, "");
+    if (!key) throw new Error("This part uses TMDB: paste your TMDB key in the Logo builder first.");
     for (let n = 0; ; n++) {
       if (o.paused && o.paused()) throw new Error("paused");
-      const u = new URL(`https://api.themoviedb.org/3/${path}`);
+      const u = new URL(`https://api.themoviedb.org/3/${path}`), bearer = key.length > 40;
       for (const [k, v] of Object.entries(params || {})) u.searchParams.set(k, v);
       if (!bearer) u.searchParams.set("api_key", key);
-      const r = await fetch(u, bearer ? { headers: { Authorization: `Bearer ${key}` } } : {});
+      const r = await fetch(u, bearer ? { headers: { Authorization: `Bearer ${key}` } } : {}).catch(() => null);
       if (o.count) o.count();
-      if (r.status === 401) throw new Error(o.badKey || BAD_KEY);
-      if (r.status === 429) {
-        if (n + 1 < tries) { await new Promise((ok) => setTimeout(ok, 1500 * (n + 1))); continue; }
-        if (o.strict) throw new Error("TMDB 429");
-        return undefined;
-      }
-      if (!r.ok) { if (o.strict) throw new Error(`TMDB ${r.status}`); return null; }
-      return r.json();
+      if (r && r.ok) return r.json();
+      if (r && r.status === 401) throw new Error("TMDB didn't accept your key (Logo builder › Forget key, then paste it again).");
+      if ((r && r.status !== 429 && r.status < 500) || n >= 6) throw new Error(`TMDB ${r ? r.status : "can't be reached"}`);
+      await new Promise((ok) => setTimeout(ok, 1500 * (n + 1)));
     }
   }
-  // Matching a Letterboxd film to TMDB: titles compared loosely, a result's
-  // year, and Letterboxd's word on a TMDB id (HEAD /tmdb/<id>/ redirects to
-  // its film page, without downloading it).
   const looseTitle = (x) => String(x || "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/&/g, "and").replace(/[^a-z0-9]+/g, "");
   const tmdbYear = (c) => +String(c.release_date || "").slice(0, 4) || 0;
-  const isOurs = async (id, slug) => {
+  const askLane = limiter(3); // gentle on Letterboxd
+  const isOurs = (id, slug) => askLane(async () => {
     try { const r = await fetch(`/tmdb/${id}/`, { method: "HEAD", credentials: "include" }); return r.ok && new URL(r.url).pathname.startsWith(`/film/${slug}/`); } catch { return false; }
-  };
+  });
+  // The TMDB film that's this Letterboxd one: the only one with its title from
+  // within a year, or else the first likely one that Letterboxd says is it.
+  // (HEAD /tmdb/<id>/ redirects to the film's page: nothing's downloaded.)
+  async function tmdbMatch(api, slug, name) {
+    const t = titleOf(name), y = yearOf(name), nt = looseTitle(t);
+    let res = (await api("search/movie", { query: t, year: y || "", include_adult: "true" })).results || [];
+    const exact = res.filter((c) => (looseTitle(c.title) === nt || looseTitle(c.original_title) === nt) && (!y || Math.abs(tmdbYear(c) - y) <= 1));
+    if (exact.length === 1) return exact[0];
+    if (!res.length && y) res = (await api("search/movie", { query: t, include_adult: "true" })).results || [];
+    for (const c of [...exact, ...res.filter((c) => !exact.includes(c))].slice(0, 4)) if (await isOurs(c.id, slug)) return c;
+    return null;
+  }
   // Published indexes: the first Horror run, then the whole catalogue.
   const LOGO_FILES = ["horror-logos.json", "logos.json"].map((f) => `https://raw.githubusercontent.com/if-iferror/letterbloxd/dev/data/${f}`);
   const LOGO_DB_KEY = "logos:v1";
@@ -2164,32 +2173,14 @@
     return (L.ink[colour] = c);
   }
 
-  /* Build job (developer only). Matches each film to TMDB:
-   *   1. search by title + year; one exact title match within a year: done
-   *   2. otherwise ask Letterboxd which film each candidate is
-   *      (HEAD /tmdb/<id>/ redirects to the film's page, no page download)
-   *   3. then fetch that film's logos */
-  async function runLogoJob(key) {
+  /* Build job (developer only). Matches each film to TMDB, then fetches that
+   * film's logos. */
+  async function runLogoJob() {
     if (logoJob.running || !stock) return;
     logoJob.running = true;
     logoJob.error = "";
     await logoReady();
     await loadSharedLogos();
-    const api = (path, params) => tmdb(key, path, params, { tries: 6, strict: true, badKey: "TMDB didn't accept that key." });
-    const norm = looseTitle, yr = tmdbYear;
-    const verify = limiter(3); // gentle on Letterboxd
-
-    async function match(slug, name) {
-      const t = titleOf(name), y = yearOf(name), nt = norm(t);
-      let res = (await api("search/movie", { query: t, year: y || "", include_adult: "true" })).results || [];
-      const exact = res.filter((c) => (norm(c.title) === nt || norm(c.original_title) === nt) && (!y || Math.abs(yr(c) - y) <= 1));
-      if (exact.length === 1) return exact[0];
-      if (!res.length) res = (await api("search/movie", { query: t, include_adult: "true" })).results || [];
-      const order = [...exact, ...res.filter((c) => !exact.includes(c))].slice(0, 4);
-      for (const c of order) if (await verify(() => isOurs(c.id, slug))) return c;
-      return null;
-    }
-
     const lane = limiter(6);
     const todo = stock.films.filter(([slug]) => !logoKnown(slug));
     logoJob.total = stock.films.length;
@@ -2201,11 +2192,11 @@
       await Promise.all(todo.map(([slug, name]) => lane(async () => {
         if (!logoJob.running) return;
         try {
-          const c = await match(slug, name);
+          const c = await tmdbMatch(tmdb, slug, name);
           if (!c) { logoIndex.films[slug] = [0]; }
           else {
             const lang = c.original_language || "en";
-            const im = await api(`movie/${c.id}/images`, { include_image_language: `en,${lang},null` });
+            const im = await tmdb(`movie/${c.id}/images`, { include_image_language: `en,${lang},null` });
             const logos = im.logos || [];
             const rank = (l) => (l.iso_639_1 === "en" ? 0 : l.iso_639_1 === lang ? 1 : l.iso_639_1 == null ? 2 : 3);
             // Stable sort keeps TMDB's own order inside each language.
@@ -2256,21 +2247,23 @@
   }
 
   /* ---------------- the catalogue builder (developer only) ----------------
-   * Reads every popular film once, with its genres, countries, languages and
-   * Letterboxd themes, and saves it as one file (data/catalogue.json) that the
-   * store then loads instead of scraping. Steps:
+   * Reads every popular film and what's known about it, and saves it as one
+   * file (data/catalogue.json) that the store then loads instead of scraping.
+   * It starts from the published one. "Look for new films" makes the list again:
    *   1. cutoff  find how far down Letterboxd's popularity list films still
-   *              have about MIN_WATCHES watches (popularity isn't watch count,
-   *              so this samples pages and takes the median)
+   *              have about `min` watches (popularity isn't watch count, so
+   *              this samples pages and takes the median)
    *   2. films   every film above that point, in popularity order
    *   3. themes  which themes exist: read the Genres tab of a sample of films
    *   4. lists   every genre, country, language and theme list, read down to
    *              the cutoff, keeping which of our films are in it
-   * Progress is saved in this browser (IndexedDB), so it can be paused,
-   * closed and continued. */
+   *   5. types   Letterboxd's own Short and TV marks
+   * Then (6. fill) it takes over all that's already known about them, and reads
+   * whatever's missing (CAT_PARTS). Progress is saved in this browser
+   * (IndexedDB), so it can be paused, closed and continued. */
   const CAT_DB = `${NS}-store`;
-  const CAT_KEY = "catalogue-job:v1";
-  const catJob = { running: false, st: null, msg: "", error: "", started: 0, reqs: 0 };
+  const CAT_KEY = "catalogue-job:v1", CAT_KNOWN = "catalogue-known"; // the job; what the one before it knew
+  const catJob = { running: false, st: null, msg: "", error: "", started: 0, reqs: 0, left: {}, saved: 0, drawn: 0 };
   const catLane = limiter(4); // gentle: four requests at a time
 
   function idb(mode, fn) {
@@ -2289,22 +2282,22 @@
   }
   const idbGet = (k) => idb("readonly", (s) => s.get(k));
   const idbPut = (k, v) => idb("readwrite", (s) => s.put(v, k));
-  const idbDel = (k) => idb("readwrite", (s) => s.delete(k));
 
   // A Letterboxd page, politely: four at a time, backing off when told to.
   async function lbGet(url) {
     for (let tries = 0; ; tries++) {
       if (!catJob.running) throw new Error("paused");
-      const r = await catLane(() => fetch(url, { credentials: "include" }));
+      const r = await catLane(() => fetch(url, { credentials: "include" })).catch(() => null); // (null: no connection)
       catJob.reqs++;
-      if (r.ok || r.status === 404) return r.ok ? r.text() : "";
-      if (tries >= 6) throw new Error(`Letterboxd answered ${r.status}`);
-      const wait = r.status === 429 || r.status >= 500 ? 5000 * 2 ** tries : 1500;
-      catJob.msg = `Letterboxd asked us to slow down; waiting ${Math.round(wait / 1000)}s`;
-      renderCatBuild();
+      if (r && (r.ok || r.status === 404)) { catJob.msg = ""; return r.ok ? r.text() : ""; }
+      if (tries >= 6) throw new Error(r ? `Letterboxd answered ${r.status}` : "Letterboxd can't be reached");
+      const wait = !r || r.status === 429 || r.status >= 500 ? 5000 * 2 ** tries : 1500;
+      catJob.msg = `${r ? "Letterboxd asked us to slow down" : "No connection"}; waiting ${Math.round(wait / 1000)}s`;
+      renderCatNow();
       await new Promise((ok) => setTimeout(ok, wait));
     }
   }
+  const lbJSON = async (url) => { const t = await lbGet(url); try { return JSON.parse(t); } catch { return null; } };
   const parse = (html) => new DOMParser().parseFromString(html, "text/html");
   // A film page's theme links, reading only as far as they go (the themes sit
   // about a third of the way into a ~300 KB page).
@@ -2347,47 +2340,148 @@
     return a ? +a.getAttribute("title").replace(/\D/g, "") : 0;
   }
 
-  const catBlank = () => ({ v: 1, themeV: 2, phase: "cutoff", min: 1000, lo: 300, hi: 3000, probes: {}, cutPage: 0, page: 0, films: [], lists: {}, sampled: 0, quiet: 0, names: {} });
+  // (by film, in the job's order: info, origin, views, sim, tmdb, fx; by address: was; by TMDB's id: sets)
+  const catBlank = () => ({ v: 2, phase: "cutoff", min: 1000, lo: 300, hi: 3000, probes: {}, cutPage: 0, page: 0, films: [], lists: {}, sampled: 0, quiet: 0, was: {}, info: {}, origin: {}, views: {}, sim: {}, tmdb: {}, fx: {}, sets: {}, langNames: {} });
+  // The saved job, or a new one with the published catalogue's films and lists.
+  async function catOpen() {
+    if (catJob.st) return;
+    const st = await idbGet(CAT_KEY).catch(() => null), C = catalogue;
+    if (st && st.v < 2) { for (const k of ["fx", "kw", "kwNames", "coNames", "castNames", "setNames"]) delete st[k]; if (!/^(cutoff|films|themes|lists|types)$/.test(st.phase)) st.phase = "fill"; } // (an older builder's, which kept these another way)
+    catJob.st = { ...catBlank(), ...(st || (C && { phase: "fill", cutPage: Math.round(C.films.length / PER_PAGE), films: C.films.map((f) => [...f]), lists: Object.fromEntries([...C.lists].map(([k, l]) => [k, { name: l.name, ids: [...l.set] }])) })), v: 2 };
+    if (catJob.st.phase === "fill") catAdopt(catJob.st, await catKnown());
+  }
+  async function catSave() { catJob.saved = catJob.st.at = Date.now(); await idbPut(CAT_KEY, catJob.st); }
+  // A moment between films: save now and then, and show how far it is.
+  async function catTick() {
+    if (Date.now() - catJob.drawn > 1000) renderCatNow();
+    if (Date.now() - catJob.saved > 20000) await catSave();
+  }
 
-  async function catSave() { catJob.st.at = Date.now(); await idbPut(CAT_KEY, catJob.st); }
+  // What the job before knew, or the published catalogue if that's as new.
+  const catKnown = async () => { const j = await idbGet(CAT_KNOWN).catch(() => null); return j && !(catalogue && catalogue.at >= j.at) ? readCatalogue(j) : catalogue; };
+  // Everything C knows about the job's films, wherever the job doesn't yet. Its
+  // films that have left the list stay, once we know they're still there (was).
+  function catAdopt(st, C) {
+    if (!C) return;
+    const at = new Map(st.films.map((f, i) => [f[0], i])), to = new Map(), added = new Map(), set = new Map();
+    C.films.forEach(([slug, name, rating], o) => {
+      const now = at.has(slug) ? [slug] : st.was[slug];
+      if (!now) return;
+      if (!at.has(now[0])) { at.set(now[0], st.films.length); added.set(o, st.films.length); st.films.push([now[0], now[1], rating]); }
+      to.set(o, at.get(now[0]));
+    });
+    for (const [key, l] of C.lists) { const ids = [...l.set].filter((o) => added.has(o)).map((o) => added.get(o)); if (ids.length) { const L = (st.lists[key] ||= { name: l.name, ids: [] }); L.ids = [...L.ids, ...ids]; } }
+    for (const [id, name, l] of C.fr || []) { const k = +id.slice(1); st.sets[k] ||= name; for (const o of l) set.set(o, k); }
+    for (const [a, b] of Object.entries(C.was || {})) st.was[a] ||= [b];
+    const names = (table, per, o) => (per && per[o] ? per[o].map((n) => table[n]) : []), year = new Date().getFullYear();
+    for (const [o, i] of to) {
+      const x = C.info && C.info[o], y = yearOf(C.films[o][1]);
+      if (x && x.length > 1) {
+        if (!(st.info[i] && st.info[i].length > 1)) st.info[i] = [x[0], x[1], x[2], x[3], (x[4] || []).map((p) => C.people[p]), x[5]];
+        if (!st.origin[i] && Array.isArray(x[6])) st.origin[i] = x[6];
+      }
+      if (!(i in st.views) && C.views && C.views[o]) st.views[i] = C.views[o];
+      if (!(i in st.tmdb) && C.tmdb && C.tmdb[o]) st.tmdb[i] = C.tmdb[o];
+      if (!(i in st.sim) && C.sim && C.sim[o]) st.sim[i] = C.sim[o].map((p) => to.get(p)).filter((p) => p != null);
+      // (without its releases, it's read again: for a film that's new or on its way, those change)
+      if (!st.fx[i]) st.fx[i] = [names(C.co, C.fco, o), names(C.cast, C.fcast, o), (C.fcert && C.certs[C.fcert[o] - 1]) || "", C.fage ? C.fage[o] : 99, names(C.kw, C.fkw, o), ...(C.frel && y && y < year - 1 ? [C.frel[o], set.get(o) || 0] : [])];
+    }
+    Object.assign(st.langNames, C.langNames);
+  }
+
+  // What's read about each film, once there's a list: which still need it, and how.
+  const CAT_PARTS = {
+    // Films the published catalogue has and the list doesn't: renamed, taken
+    // down, or just less popular now? (The old address leads to the new one.)
+    kept: { name: "Films that left the list",
+      todo: (st) => { const have = new Set(st.films.map((f) => f[0])); return ((catJob.known || {}).films || []).map((f) => f[0]).filter((s) => !have.has(s) && !(s in st.was)); },
+      async read(st, slug) { const j = await lbJSON(`/film/${slug}/json/`); st.was[slug] = j && j.name ? [j.slug || slug, j.releaseYear ? `${j.name} (${j.releaseYear})` : j.name] : 0; } },
+    // Runtime, primary and original language, directors, from Letterboxd's own API.
+    details: { name: "Film details",
+      todo: (st) => everyFilm(st).filter((i) => !(st.info[i] && st.info[i].length > 1)),
+      async read(st, i) {
+        const lid = (st.info[i] || [])[0] || ((await lbJSON(`/film/${st.films[i][0]}/json/`)) || {}).lid || "", j = (lid && (await lbJSON(`/api/v0/production/${encodeURIComponent(lid)}`))) || {};
+        const [main, first] = [j.primaryLanguage, j.originalLanguage].map((l) => { if (l && l.code) st.langNames[l.code] = l.name; return (l && l.code) || ""; });
+        st.info[i] = [lid, j.runTime || 0, main, first, (j.directors || []).map((d) => d.name).filter(Boolean), j.type && j.type !== "Film" ? j.type : 0];
+      } },
+    // Letterboxd's "Watched by" count, for the Views filter.
+    views: { name: "View counts", todo: (st) => everyFilm(st).filter((i) => !(i in st.views)), async read(st, i) { st.views[i] = await catWatches(st.films[i][0]); } },
+    // The films Letterboxd calls similar, the closest 30, for the scores. Only
+    // for films that facts don't settle: not the shorts, TV and documentaries,
+    // or anything not in English.
+    similar: { name: "Similar films",
+      todo: (st) => {
+        const skip = ["type/short", "type/tv", "genre/documentary", "genre/tv-movie"].map((k) => new Set((st.lists[k] || {}).ids));
+        return everyFilm(st).filter((i) => { const x = st.info[i] || []; return !(i in st.sim) && !skip.some((s) => s.has(i)) && /^(en|$)/.test(x[2] || x[3] || "") && !(x[1] > 0 && x[1] <= 40); });
+      },
+      async read(st, i) {
+        if (!catJob.at || catJob.at.size !== st.films.length) catJob.at = new Map(st.films.map((f, n) => [f[0], n]));
+        const html = await lbGet(`/film/${st.films[i][0]}/similar/`);
+        st.sim[i] = [...new Set([...html.matchAll(/data-item-slug="([^"]+)"/g)].map((m) => catJob.at.get(m[1])))].filter((j) => j != null && j !== i).slice(0, 30);
+      } },
+    // Studios, top-billed cast, age ratings, keywords, releases, its
+    // collection and its country, all in one request. (TMDB keeps TV apart.)
+    facts: { name: "Facts from TMDB", lanes: 10,
+      todo: (st) => { const tv = new Set((st.lists["type/tv"] || {}).ids); return everyFilm(st).filter((i) => !(st.fx[i] && st.fx[i].length > 5) && st.tmdb[i] !== 0 && !tv.has(i)); },
+      async read(st, i) {
+        const api = (path, params) => tmdb(path, params, { paused: () => !catJob.running, count: () => catJob.reqs++ }), known = logoEntry(st.films[i][0]);
+        if (!(i in st.tmdb)) st.tmdb[i] = known ? known[0] : ((await tmdbMatch(api, ...st.films[i])) || { id: 0 }).id;
+        const j = st.tmdb[i] && (await api(`movie/${st.tmdb[i]}`, { append_to_response: "credits,release_dates,keywords" }).catch((err) => { if (err.message === "TMDB 404") return null; throw err; }));
+        if (!j) { st.tmdb[i] = 0; return; }
+        const named = (l) => [...new Set((l || []).map((x) => x.name.replace(/\s+/g, " ").trim()))], cos = named(j.production_companies), places = (j.release_dates && j.release_dates.results) || [];
+        const us = (places.find((p) => p.iso_3166_1 === "US") || {}).release_dates || [], cert = us.find((d) => d.certification && d.type === 3) || us.find((d) => d.certification);
+        // the youngest age each country's rating allows, for the Audience filter: the median (99: none)
+        const ages = places.map((p) => Math.min(...(p.release_dates || []).map((d) => (AGE_TABLES[p.iso_3166_1] || {})[String(d.certification || "").trim().toUpperCase()] ?? 99))).filter((a) => a < 99).sort((a, b) => a - b);
+        // how it was released, for Release and Released by: [US types, other
+        // types, first type, services, days from first theatrical to first
+        // digital, first release's year] (0: unknown). TMDB's types: 1 premiere,
+        // 2 limited, 3 theatrical, 4 digital, 5 physical, 6 TV.
+        const all = places.flatMap((p) => (p.release_dates || []).map((d) => ({ type: d.type, day: Math.floor(Date.parse(d.release_date) / 864e5), us: p.iso_3166_1 === "US", svc: serviceBits(d.note || "") })));
+        const svc = all.reduce((m, r) => m | r.svc, cos.reduce((m, c) => m | serviceBits(c, true), 0)), rel = all.filter((r) => r.type >= 1 && r.type <= 6 && Number.isFinite(r.day)).sort((a, b) => a.day - b.day);
+        const types = (us) => rel.reduce((m, r) => (r.us === us ? m | (1 << r.type) : m), 0), ref = rel.some((r) => r.us) ? rel.filter((r) => r.us) : rel, out = ref.find((r) => r.type !== 1), inCinemas = ref.find((r) => r.type === 2 || r.type === 3), online = ref.find((r) => r.type === 4);
+        const set = j.belongs_to_collection;
+        if (set) st.sets[set.id] = set.name.replace(/ Collection$/, "");
+        if (j.origin_country && j.origin_country.length) st.origin[i] = j.origin_country;
+        st.fx[i] = [cos, named(((j.credits && j.credits.cast) || []).slice(0, 6)), cert ? cert.certification.trim() : "", ages.length ? ages[(ages.length - 1) >> 1] : 99, named(j.keywords && j.keywords.keywords),
+          rel.length || svc ? [types(true), types(false), out ? out.type : 0, svc, inCinemas && online ? online.day - inCinemas.day : null, out ? new Date(out.day * 864e5).getUTCFullYear() : 0] : 0, set ? set.id : 0];
+      } },
+  };
+  const everyFilm = (st) => st.films.map((f, i) => i);
+  const catCount = () => { for (const [k, p] of Object.entries(CAT_PARTS)) catJob.left[k] = p.todo(catJob.st).length; };
+  // One part, several films at a time, and round again for any that failed.
+  async function readPart(key) {
+    const st = catJob.st, { todo, read, lanes } = CAT_PARTS[key];
+    for (let before = Infinity, list; (list = todo(st)).length && list.length < before; before = list.length) {
+      let at = 0, fails = 0;
+      catJob.left[key] = list.length;
+      await Promise.all(Array.from({ length: lanes || 4 }, async () => {
+        while (at < list.length) {
+          if (!catJob.running) throw new Error("paused");
+          const x = list[at++];
+          try { await read(st, x); fails = 0; catJob.left[key]--; } catch (err) { if (err.message === "paused" || ++fails > 20) { at = list.length; throw err; } }
+          await catTick();
+        }
+      }));
+    }
+  }
+  // While it runs the computer stays awake, as long as the tab is in view.
+  async function stayAwake() {
+    if (catJob.running && !document.hidden && navigator.wakeLock) catJob.awake = await navigator.wakeLock.request("screen").catch(() => null);
+  }
+  document.addEventListener("visibilitychange", stayAwake);
 
   async function runCatJob() {
     if (catJob.running) return;
-    catJob.running = true;
-    catJob.error = "";
-    catJob.started = Date.now();
-    catJob.reqs = 0;
+    Object.assign(catJob, { running: true, error: "", started: Date.now(), reqs: 0, saved: Date.now() });
+    stayAwake();
     renderCatBuild();
     try {
-      if (!catJob.st) catJob.st = (await idbGet(CAT_KEY)) || catBlank();
+      await catOpen();
       const st = catJob.st;
       // Lists the store needs are always read, found on a film page or not.
       const seed = () => { for (const k of neededLists()) if (!st.lists[k]) st.lists[k] = { name: k.split("/")[1].replace(/-/g, " "), ids: null }; };
-      if (st.themeV !== 2 && (st.phase === "lists" || st.phase === "done")) { st.sampled = 0; st.quiet = 0; st.phase = "themes"; }
-      if (st.phase === "done") { seed(); if (Object.values(st.lists).some((l) => !l.ids)) st.phase = "lists"; else if (!st.lists["type/short"] || !st.lists["type/tv"]) st.phase = "types"; }
-      const tick = () => { catJob.msg = ""; renderCatBuild(); };
-      const readTypes = async () => {
-          const index = new Map(st.films.map((f, i) => [f[0], i]));
-          for (const [kind, key, name] of [["shorts", "type/short", "Short"], ["tv", "type/tv", "TV"]]) {
-            if (st.lists[key] && st.lists[key].ids) continue;
-            const ids = [];
-            // (your own browse filters live in this cookie: put them back after)
-            const was = (document.cookie.match(/(?:^|;\s*)filmFilter=([^;]*)/) || [])[1];
-            document.cookie = `filmFilter=show-${kind}; path=/`;
-            try {
-              for (let p = 1; p <= 2000; p++) {
-                const t = await lbGet(`/csi/films/films-browser-list/by/popular/${p > 1 ? `page/${p}/` : ""}?esiAllowFilters=true`);
-                const list = [...parse(t).querySelectorAll("[data-item-slug]")].map((el) => el.dataset.itemSlug);
-                const hits = list.map((x) => index.get(x)).filter((i) => i != null);
-                ids.push(...hits);
-                if (!hits.length || list.length < PER_PAGE) break;
-              }
-            } finally { document.cookie = was ? `filmFilter=${was}; path=/; max-age=31536000` : "filmFilter=; path=/; max-age=0"; }
-            st.lists[key] = { name, ids: [...new Set(ids)].sort((a, b) => a - b) };
-            await catSave();
-            tick();
-          }
-      };
+      if (st.phase === "fill") { seed(); if (Object.values(st.lists).some((l) => !l.ids)) st.phase = "lists"; else if (!st.lists["type/short"] || !st.lists["type/tv"]) st.phase = "types"; }
+      const tick = () => { catJob.msg = ""; renderCatNow(); };
 
       // 1. The cutoff: the last page whose sampled films have a median of MIN watches.
       if (st.phase === "cutoff") {
@@ -2413,7 +2507,7 @@
         while (st.page < st.cutPage) {
           const from = st.page + 1, to = Math.min(st.cutPage, st.page + 20);
           const pages = await Promise.all(Array.from({ length: to - from + 1 }, (_, i) => catPage("", from + i)));
-          for (const f of pages.flat()) if (!seen.has(f.slug)) { seen.add(f.slug); st.films.push([f.slug, f.name, f.rating]); }
+          for (const f of pages.flat()) if (!seen.has(f.slug)) { seen.add(f.slug); if (f.lid) st.info[st.films.length] = [f.lid]; st.films.push([f.slug, f.name, f.rating]); }
           st.page = to;
           await catSave();
           tick();
@@ -2459,7 +2553,6 @@
           await catSave();
           tick();
         }
-        st.themeV = 2;
         seed();
         st.phase = "lists";
         await catSave();
@@ -2490,379 +2583,129 @@
         await catSave();
       }
 
-      // 4b. Shorts and TV, by Letterboxd's own marks: its "show only shorts"
-      //     and "show only TV" browse filters (a cookie, so one at a time).
+      // 5. Shorts and TV, by Letterboxd's own marks: its "show only shorts" and
+      //    "show only TV" browse filters (a cookie, so one at a time).
       if (st.phase === "types") {
-        await readTypes();
-        st.phase = "done";
-        await catSave();
-      }
-
-      // 5 (optional, "Film details"). Each film's Letterboxd ID (from the
-      //    popularity pages again), then its details from Letterboxd's own
-      //    API: runtime, primary and original language, directors.
-      if (st.phase === "lids") {
         const index = new Map(st.films.map((f, i) => [f[0], i]));
-        st.info = st.info || new Array(st.films.length).fill(null);
-        st.lidPage = st.lidPage || 0;
-        while (st.lidPage < st.cutPage) {
-          const from = st.lidPage + 1, to = Math.min(st.cutPage, st.lidPage + 20);
-          const pages = await Promise.all(Array.from({ length: to - from + 1 }, (_, i) => catPage("", from + i)));
-          for (const f of pages.flat()) { const i = index.get(f.slug); if (i != null && f.lid && !st.info[i]) st.info[i] = [f.lid]; }
-          st.lidPage = to;
+        for (const [kind, key, name] of [["shorts", "type/short", "Short"], ["tv", "type/tv", "TV"]]) {
+          if (st.lists[key] && st.lists[key].ids) continue;
+          const ids = [];
+          // (your own browse filters live in this cookie: put them back after)
+          const was = (document.cookie.match(/(?:^|;\s*)filmFilter=([^;]*)/) || [])[1];
+          document.cookie = `filmFilter=show-${kind}; path=/`;
+          try {
+            for (let p = 1; p <= 2000; p++) {
+              const t = await lbGet(`/csi/films/films-browser-list/by/popular/${p > 1 ? `page/${p}/` : ""}?esiAllowFilters=true`);
+              const list = [...parse(t).querySelectorAll("[data-item-slug]")].map((el) => el.dataset.itemSlug);
+              const hits = list.map((x) => index.get(x)).filter((i) => i != null);
+              ids.push(...hits);
+              if (!hits.length || list.length < PER_PAGE) break;
+            }
+          } finally { document.cookie = was ? `filmFilter=${was}; path=/; max-age=31536000` : "filmFilter=; path=/; max-age=0"; }
+          st.lists[key] = { name, ids: [...new Set(ids)].sort((a, b) => a - b) };
           await catSave();
           tick();
         }
-        st.phase = "details";
+        st.phase = "fill";
         await catSave();
       }
-      if (st.phase === "details") {
-        st.langNames = st.langNames || {};
-        const todo = [];
-        st.info.forEach((x, i) => { if (x && x.length === 1) todo.push(i); });
-        let n = 0;
-        await Promise.all(todo.map((i) => (async () => {
-          const lid = st.info[i][0];
-          const txt = await lbGet(`/api/v0/production/${encodeURIComponent(lid)}`);
-          let j = null;
-          try { j = txt ? JSON.parse(txt) : null; } catch {}
-          const pl = j && j.primaryLanguage, ol = j && j.originalLanguage;
-          if (pl && pl.code) st.langNames[pl.code] = pl.name;
-          if (ol && ol.code) st.langNames[ol.code] = ol.name;
-          st.info[i] = [lid, (j && j.runTime) || 0, (pl && pl.code) || "", (ol && ol.code) || "", ((j && j.directors) || []).map((d) => d.name).filter(Boolean), j && j.type && j.type !== "Film" ? j.type : 0];
-          if (++n % 200 === 0) { await catSave(); tick(); }
-        })()));
-        st.phase = "origin";
-        await catSave();
-      }
-      // 6 (with film details). Country of origin, from TMDB (where a film
-      //    comes from, not every country that helped make it). Uses the TMDB
-      //    match the logo builder made and your TMDB key; films without a
-      //    match are worked out in the store from their countries and language.
-      if (st.phase === "origin") {
-        const key = readJSON(TMDB_KEY, "");
-        await logoReady(); await loadSharedLogos();
-        st.origin = st.origin || {};
-        const todo = [];
-        st.films.forEach(([slug], i) => { const e = logoEntry(slug); if (e && e[0] && !(i in st.origin)) todo.push([i, e[0]]); });
-        if (key && todo.length) {
-          const lane = limiter(8);
-          let n = 0;
-          await Promise.all(todo.map(([i, tid]) => lane(async () => {
-            const j = await tmdb(key, `movie/${tid}`, null, { tries: 5, paused: () => !catJob.running });
-            if (j !== undefined) st.origin[i] = (j && j.origin_country) || []; // (undefined: rate-limited throughout, next run)
-            if (++n % 300 === 0) { catJob.msg = `Country of origin: ${fmt(Object.keys(st.origin).length)} / ${fmt(todo.length + Object.keys(st.origin).length - n)}`; await catSave(); tick(); }
-          })));
-        } else if (!key) catJob.msg = "No TMDB key here, so country of origin is worked out from countries and language instead.";
-        if (!st.lists["type/short"] || !st.lists["type/tv"]) await readTypes();
-        st.phase = "done";
-        await catSave();
-      }
-      // 8 (on request). The films the Logo builder never matched: find each
-      //    on TMDB (title + year; Letterboxd settles close calls), then read
-      //    its country of origin and keywords in the same request.
-      if (st.phase === "deep") {
-        const key = readJSON(TMDB_KEY, "");
-        if (!key) throw new Error("This step uses TMDB: paste your TMDB key in the Logo builder first.");
-        await logoReady(); await loadSharedLogos();
-        st.tmdb = st.tmdb || {}; st.kw = st.kw || {}; st.kwNames = st.kwNames || {}; st.origin = st.origin || {};
-        const lane = limiter(8), verify = limiter(3);
-        const api = async (path, params) => (await tmdb(key, path, params, { tries: 7, paused: () => !catJob.running, count: () => catJob.reqs++ })) || null;
-        const norm = looseTitle, yr = tmdbYear;
-        const todo = [];
-        st.films.forEach(([slug], i) => { const e = logoEntry(slug); if (!(e && e[0]) && !(i in st.tmdb)) todo.push(i); });
-        let n = 0, found = Object.values(st.tmdb).filter(Boolean).length;
-        await Promise.all(todo.map((i) => lane(async () => {
-          const [slug, name] = st.films[i];
-          const t = titleOf(name), y = yearOf(name), nt = norm(t);
-          let res = ((await api("search/movie", { query: t, year: y || "", include_adult: "true" })) || {}).results || [];
-          const exact = res.filter((c) => (norm(c.title) === nt || norm(c.original_title) === nt) && (!y || Math.abs(yr(c) - y) <= 1));
-          let id = exact.length === 1 ? exact[0].id : 0;
-          if (!id) {
-            if (!res.length && y) res = ((await api("search/movie", { query: t, include_adult: "true" })) || {}).results || [];
-            const order = [...exact, ...res.filter((c) => !exact.includes(c))].slice(0, 3);
-            for (const c of order) if (await verify(() => isOurs(c.id, slug))) { id = c.id; break; }
-          }
-          if (id) {
-            const j = await api(`movie/${id}`, { append_to_response: "keywords" });
-            if (j) {
-              st.origin[i] = j.origin_country || [];
-              const ks = (j.keywords && j.keywords.keywords) || [];
-              for (const k of ks) st.kwNames[k.id] = k.name;
-              st.kw[i] = ks.map((k) => k.id);
-              found++;
-            }
-          }
-          st.tmdb[i] = id;
-          if (++n % 300 === 0) { catJob.msg = `Finding the rest on TMDB: ${fmt(n)} / ${fmt(todo.length)} · ${fmt(found)} found`; await catSave(); tick(); }
-        })));
-        st.phase = "done";
-        await catSave();
-      }
-      // 10 (on request). How many people have watched each film (Letterboxd's
-      //     "Watched by" count), for the Views filter.
-      if (st.phase === "views") {
-        st.views = st.views || {};
-        const lane = limiter(4);
-        const todo = [];
-        st.films.forEach(([slug], i) => { if (!(i in st.views)) todo.push([i, slug]); });
-        let n = 0;
-        await Promise.all(todo.map(([i, slug]) => lane(async () => {
-          if (!catJob.running) throw new Error("paused");
-          for (let tries = 0; tries < 4; tries++) {
-            try { st.views[i] = await catWatches(slug); catJob.reqs++; break; }
-            catch (err) { if (String(err).includes("paused")) throw err; await new Promise((ok) => setTimeout(ok, 1500 * (tries + 1))); }
-          }
-          if (!(i in st.views)) st.views[i] = 0;
-          if (++n % 400 === 0) { catJob.msg = `View counts: ${fmt(n)} / ${fmt(todo.length)}`; await catSave(); tick(); }
-        })));
-        st.phase = "done";
-        await catSave();
-      }
-      // 11 (on request). The films Letterboxd calls similar to each film, the
-      //     closest 30, for the scores. Most-watched first, and only for films
-      //     that facts don't settle: not the shorts, TV and documentaries, or
-      //     anything not in English.
-      if (st.phase === "similar") {
-        st.sim = st.sim || {};
-        const index = new Map(st.films.map((f, i) => [f[0], i])), todo = simTodo(st), lane = limiter(4);
-        let n = 0;
-        await Promise.all(todo.map((i) => lane(async () => {
-          if (!catJob.running) throw new Error("paused");
-          const html = await lbGet(`/film/${st.films[i][0]}/similar/`);
-          st.sim[i] = [...new Set([...html.matchAll(/data-item-slug="([^"]+)"/g)].map((m) => index.get(m[1])))].filter((j) => j != null && j !== i).slice(0, 30);
-          if (++n % 400 === 0) { catJob.msg = `Similar films: ${fmt(n)} / ${fmt(todo.length)}`; await catSave(); tick(); }
-        })));
-        st.phase = "done";
-        await catSave();
-      }
-      // 9 (on request). Film facts from TMDB for every film it knows: the
-      //    companies that made it (for Studio), the top-billed cast (for
-      //    search), the US age rating, the collection it's in (for
-      //    franchises), plus country and keywords again.
-      if (st.phase === "facts") {
-        const key = readJSON(TMDB_KEY, "");
-        if (!key) throw new Error("This step uses TMDB: paste your TMDB key in the Logo builder first.");
-        await logoReady(); await loadSharedLogos();
-        st.fx = st.fx || {}; st.coNames = st.coNames || {}; st.castNames = st.castNames || {}; st.setNames = st.setNames || {};
-        st.kw = st.kw || {}; st.kwNames = st.kwNames || {}; st.origin = st.origin || {};
-        const lane = limiter(10);
-        const todo = [];
-        st.films.forEach(([slug], i) => {
-          if (st.fx[i] === 0 || (st.fx[i] && st.fx[i].length > 5)) return; // done (now with release types and collections)
-          const e = logoEntry(slug), id = (e && e[0]) || (st.tmdb && st.tmdb[i]);
-          if (id) todo.push([i, id]);
-        });
-        let n = 0;
-        await Promise.all(todo.map(([i, id]) => lane(async () => {
-          const j = await tmdb(key, `movie/${id}`, { append_to_response: "credits,release_dates,keywords" }, { tries: 6, paused: () => !catJob.running, count: () => catJob.reqs++ });
-          do { // (once; break leaves early)
-            if (j === undefined) break; // rate-limited throughout: next run
-            if (!j) { st.fx[i] = 0; break; }
-            const co = (j.production_companies || []).map((c) => { st.coNames[c.id] = c.name; return c.id; });
-            const cast = ((j.credits && j.credits.cast) || []).slice(0, 6).map((c) => { st.castNames[c.id] = c.name; return c.id; });
-            let cert = "";
-            const us = ((j.release_dates && j.release_dates.results) || []).find((x) => x.iso_3166_1 === "US");
-            if (us) { const ds = us.release_dates || []; const pick = ds.find((d) => d.certification && d.type === 3) || ds.find((d) => d.certification); cert = pick ? pick.certification.trim() : ""; }
-            // the youngest age each country's rating allows, for the Audience filter
-            const ages = {};
-            for (const r0 of (j.release_dates && j.release_dates.results) || []) {
-              const tbl = AGE_TABLES[r0.iso_3166_1];
-              if (!tbl) continue;
-              for (const d of r0.release_dates || []) { const a = tbl[String(d.certification || "").trim().toUpperCase()]; if (a != null) ages[r0.iso_3166_1] = Math.min(ages[r0.iso_3166_1] ?? 99, a); }
-            }
-            // how it was released: [type, day, US?, services] for each kind of
-            // release, earliest per country group (TMDB types: 1 premiere,
-            // 2 limited, 3 theatrical, 4 digital, 5 physical, 6 TV), and the
-            // services its release notes or studios name, for Release / Released by
-            const rel = new Map();
-            let svc = (j.production_companies || []).reduce((m, c) => m | serviceBits(c.name, true), 0);
-            for (const r0 of (j.release_dates && j.release_dates.results) || []) {
-              const us = r0.iso_3166_1 === "US" ? 1 : 0;
-              for (const d of r0.release_dates || []) {
-                const day = Math.floor(Date.parse(d.release_date) / 864e5);
-                const bits = serviceBits(d.note || "");
-                svc |= bits;
-                if (!(d.type >= 1 && d.type <= 6) || !Number.isFinite(day)) continue;
-                const k = `${d.type}|${us}`, was = rel.get(k);
-                if (!was || day < was[1]) rel.set(k, [d.type, day, us, bits]);
-              }
-            }
-            const set = j.belongs_to_collection;
-            if (set) st.setNames[set.id] = set.name;
-            st.fx[i] = [co, cast, cert, ages, [svc, ...rel.values()], set ? set.id : 0];
-            if (j.origin_country) st.origin[i] = j.origin_country;
-            const ks = (j.keywords && j.keywords.keywords) || [];
-            if (ks.length || !(i in st.kw)) { for (const k of ks) st.kwNames[k.id] = k.name; st.kw[i] = ks.map((k) => k.id); }
-          } while (false);
-          if (++n % 400 === 0) { catJob.msg = `Film facts from TMDB: ${fmt(n)} / ${fmt(todo.length)}`; await catSave(); tick(); }
-        })));
-        st.phase = "done";
-        await catSave();
-      }
-      // 7 (on request). TMDB keywords for every film TMDB knows, the raw
-      //    material for the store's Tags filter (LGBTQ+, Heist, Musical…).
-      if (st.phase === "keywords") {
-        const key = readJSON(TMDB_KEY, "");
-        if (!key) throw new Error("Keywords come from TMDB: paste your TMDB key in the Logo builder first.");
-        await logoReady(); await loadSharedLogos();
-        st.kw = st.kw || {}; st.kwNames = st.kwNames || {};
-        const todo = [];
-        st.films.forEach(([slug], i) => { const e = logoEntry(slug); if (e && e[0] && !(i in st.kw)) todo.push([i, e[0]]); });
-        const lane = limiter(10);
-        let n = 0;
-        await Promise.all(todo.map(([i, tid]) => lane(async () => {
-          const j = await tmdb(key, `movie/${tid}/keywords`, null, { tries: 5, paused: () => !catJob.running, count: () => catJob.reqs++ });
-          if (j !== undefined) { // (undefined: rate-limited throughout, next run)
-            const ks = (j && j.keywords) || [];
-            for (const k of ks) st.kwNames[k.id] = k.name;
-            st.kw[i] = ks.map((k) => k.id);
-          }
-          if (++n % 400 === 0) { catJob.msg = `Keywords: ${fmt(n)} / ${fmt(todo.length)}`; await catSave(); tick(); }
-        })));
-        st.phase = "done";
-        await catSave();
-      }
+
+      // 6. What's already known, then whatever's missing: Letterboxd's parts
+      //    one after another, with TMDB's alongside. One failing doesn't stop
+      //    the rest.
+      await logoReady(); await loadSharedLogos();
+      catJob.known = await catKnown();
+      const adopt = () => { catAdopt(st, catJob.known); catCount(); renderCatBuild(); };
+      const part = (key) => readPart(key).catch((err) => { if (err.message !== "paused") catJob.error = err.message; });
+      adopt();
+      await Promise.all([part("facts"), (async () => { await part("kept"); adopt(); for (const k of ["details", "views", "similar"]) await part(k); })()]);
+      await part("facts"); // (of the films that came back)
+      await catSave();
     } catch (err) {
       if (err.message !== "paused") catJob.error = err.message;
       if (catJob.st) await catSave().catch(() => {});
     } finally {
       catJob.running = false;
       catJob.msg = "";
+      if (catJob.awake) catJob.awake.release().catch(() => {});
+      if (catJob.st) catCount();
       renderCatBuild();
     }
   }
 
-  // The films still to read similar films for (see step 11).
-  const simTodo = (st) => {
-    const skip = ["type/short", "type/tv", "genre/documentary", "genre/tv-movie"].map((k) => new Set((st.lists[k] || {}).ids || []));
-    return st.films.map((f, i) => i).filter((i) => { const x = (st.info && st.info[i]) || []; return !(st.sim && i in st.sim) && !skip.some((s) => s.has(i)) && /^(en|$)/.test(x[2] || x[3] || "") && !(x[1] > 0 && x[1] <= 40); });
-  };
-  function catProgress(st) {
-    if (!st) return "Not started.";
-    const lists = Object.values(st.lists);
-    const done = lists.filter((l) => l.ids).length;
-    if (st.phase === "cutoff") return `Finding the cutoff (${fmt(st.min)}+ watches)… ${Object.keys(st.probes).length} pages sampled`;
-    if (st.phase === "films") return `Reading films: page ${fmt(st.page)} / ${fmt(st.cutPage)} · ${fmt(st.films.length)} films`;
-    if (st.phase === "themes") return `Finding themes: ${fmt(st.sampled)} film pages read · ${fmt(Object.keys(st.lists).filter((k) => /theme\//.test(k)).length)} themes so far`;
-    if (st.phase === "lists") return `Reading lists: ${fmt(done)} / ${fmt(lists.length)}`;
-    if (st.phase === "types") return "Reading Letterboxd's Short and TV marks…";
-    if (st.phase === "lids") return `Film details: matching IDs, page ${fmt(st.lidPage || 0)} / ${fmt(st.cutPage)}`;
-    if (st.phase === "similar") return `Similar films: ${fmt(Object.keys(st.sim || {}).length)} read, ${fmt(simTodo(st).length)} to go`;
-    if (st.phase === "views") return `View counts: ${fmt(Object.keys(st.views || {}).length)} films so far`;
-    if (st.phase === "facts") return `Film facts from TMDB: ${fmt(Object.keys(st.fx || {}).length)} films so far`;
-    if (st.phase === "deep") return `Finding the rest on TMDB: ${fmt(Object.keys(st.tmdb || {}).length)} looked up · ${fmt(Object.values(st.tmdb || {}).filter(Boolean).length)} found`;
-    if (st.phase === "keywords") return `TMDB keywords: ${fmt(Object.keys(st.kw || {}).length)} films so far`;
-    if (st.phase === "origin") return `Country of origin from TMDB: ${fmt(Object.keys(st.origin || {}).length)} films so far`;
-    if (st.phase === "details") { const got = (st.info || []).filter((x) => x && x.length > 1).length; return `Film details: ${fmt(got)} / ${fmt((st.info || []).filter(Boolean).length)} read`; }
-    return `Done: ${fmt(st.films.length)} films · ${fmt(lists.length)} lists${st.info ? ` · details for ${fmt(st.info.filter((x) => x && x.length > 1).length)}` : ""}${st.kw ? ` · keywords for ${fmt(Object.keys(st.kw).length)}` : ""}`;
+  // How far the job is, a line for each part.
+  function renderCatNow() {
+    const box = $(".lbs-cat-now", root), st = catJob.st;
+    if (!box || !st) return;
+    catJob.drawn = Date.now();
+    const lists = Object.values(st.lists), fill = st.phase === "fill", mins = Math.round((Date.now() - catJob.started) / 60000);
+    const now = { cutoff: `finding the ones with ${fmt(st.min)}+ watches: ${plural(Object.keys(st.probes).length, "page")} sampled`, films: `page ${fmt(st.page)} of ${fmt(st.cutPage)}`, themes: `looking for themes on ${plural(st.sampled, "film page")}`, lists: `${fmt(lists.filter((l) => l.ids).length)} of ${plural(lists.length, "list")} read`, types: "shorts and TV", fill: plural(st.films.length, "film") };
+    const row = (name, text, done) => `<li${done ? ' class="-done"' : ""}>${name}<span>${text}</span></li>`;
+    box.innerHTML = `<ul>${row("Films and their lists", now[st.phase], fill)}${fill ? Object.entries(CAT_PARTS).map(([k, p]) => row(p.name, catJob.left[k] ? `${fmt(catJob.left[k])} to go` : "all read", !catJob.left[k])).join("") : ""}</ul>` +
+      (catJob.running ? `<p>${fmt(catJob.reqs)} requests in ${mins} min${catJob.msg ? ` · ${esc(catJob.msg)}` : ""}</p>` : "") +
+      (catJob.error ? `<p class="-err">${esc(catJob.error)}</p>` : "");
   }
 
   function renderCatBuild() {
-    const box = $(".lbs-catbuild", root);
-    if (!box || box.hidden) return;
-    const st = catJob.st;
-    const mins = catJob.running ? Math.round((Date.now() - catJob.started) / 60000) : 0;
+    const box = $(".lbs-catbuild", root), st = catJob.st;
+    if (!box || box.hidden || !st) return;
+    const fill = st.phase === "fill", left = !fill || Object.values(catJob.left).some(Boolean), btn = (act, label, go, more = "") => `<button type="button" data-act="cat-${act}"${go ? ' class="-go"' : ""}${more}>${label}</button>`;
     box.innerHTML =
       `<b>Catalogue builder</b>` +
-      `<p>Reads every popular film with its genres, countries, languages and themes, then downloads <code>catalogue.json</code> for the repo. Takes about an hour; keep this tab open. You can pause and continue later.</p>` +
-      `<p>${esc(catProgress(st))}</p>` +
-      (st && st.cutPage ? `<p>Cutoff: page ${fmt(st.cutPage)} (about ${fmt(st.cutPage * PER_PAGE)} films)</p>` : "") +
-      (catJob.running ? `<p>${fmt(catJob.reqs)} requests in ${mins} min${catJob.msg ? ` · ${esc(catJob.msg)}` : ""}</p>` : "") +
-      (catJob.error ? `<p class="-err">${esc(catJob.error)}</p>` : "") +
+      `<p>What Letterboxd and TMDB know about every popular film, for <code>catalogue.json</code>. It starts from the published one and reads what’s missing.</p>` +
+      `<div class="lbs-cat-now"></div>` +
+      (catJob.running ? `<p class="lbs-menu-note">Keep this tab in view and the computer stays awake until it’s done.</p>` : "") +
+      (BUILD_TAB ? `<p class="lbs-menu-note">Your shelves are read-only in this tab, so sort in another.</p>` : `<p class="lbs-menu-note">To go on sorting meanwhile, <a href="/films/#store-builder" target="_blank" rel="noopener">run it in its own tab</a>.</p>`) +
       `<div class="lbs-logobuild-row">` +
-      (catJob.running ? `<button type="button" data-act="cat-stop">Pause</button>` : st && st.phase === "done" && neededLists().every((k) => st.lists[k]) ? "" : `<button type="button" data-act="cat-start" class="-go">${st && (st.films.length || Object.keys(st.probes).length) ? "Continue" : "Start"}</button>`) +
-      (st && st.phase === "done" ? `<button type="button" data-act="cat-save" class="-go">Download catalogue</button><button type="button" data-act="cat-try">Try it here</button>` + (catJob.running ? "" : `<button type="button" data-act="cat-details" title="Runtime, primary language and directors for every film (about an hour)">${st.info ? "Re-read film details" : "Read film details"}</button><button type="button" data-act="cat-keywords" title="TMDB keywords for every film, for the Tags filter (about an hour; needs your TMDB key)">${st.kw ? "Finish TMDB keywords" : "Read TMDB keywords"}</button><button type="button" data-act="cat-deep" title="Find the films the Logo builder never matched on TMDB, with their keywords and country (about two hours)">${st.tmdb ? "Finish finding the rest on TMDB" : "Find the rest on TMDB"}</button><button type="button" data-act="cat-facts" title="Studios, top-billed cast, age ratings, releases and collections (franchises) for every film TMDB knows (run after Find the rest; about 1–2 hours)">${st.fx ? "Film facts from TMDB (adds releases and franchises)" : "Film facts from TMDB"}</button><button type="button" data-act="cat-views" title="How many people watched each film, for the Views filter (Letterboxd, about two hours)">${st.views ? "Finish view counts" : "Read view counts"}</button><button type="button" data-act="cat-similar" title="The films Letterboxd calls similar, for the scores (Letterboxd, about an hour)">${st.sim ? "Finish similar films" : "Read similar films"}</button>`) : "") +
-      (!BUILD_TAB ? `<p class="lbs-menu-note">Long runs: <a href="/films/#store-builder" target="_blank" rel="noopener">open the builder in its own tab</a> and keep sorting here. That tab never saves your shelves.</p>` : `<p class="lbs-menu-note">Builder tab: your shelves are read-only here, so sort in your other tab.</p>`) +
-      (!catJob.running && st ? `<button type="button" data-act="cat-reset">Start over</button>` : "") +
-      `<button type="button" data-act="cat-close">Close</button></div>`;
+      (catJob.running ? btn("stop", "Pause") : left ? btn("start", fill ? "Read what’s missing" : "Continue", true) : "") +
+      (fill ? btn("save", left ? "Download it unfinished" : "Download catalogue", !left) + btn("try", "Try it here") : "") +
+      (catJob.running ? "" : btn("reset", "Look for new films", false, ` title="Reads Letterboxd’s popular films again (about an hour), then what’s missing about the new ones"`)) +
+      btn("close", "Close") + "</div>";
+    renderCatNow();
   }
 
   // The file: films in popularity order, [slug, "Title (Year)", rating x100];
-  // each list as its name and the gaps between its films' places (small numbers).
+  // each list as its name and the gaps between its films' places (small
+  // numbers); and what's known about each film, in the same order (0: nothing).
   function catalogueJSON() {
-    const st = catJob.st;
-    const lists = {};
+    const st = catJob.st, per = (fn) => st.films.map((f, i) => fn(i) || 0), lists = {};
     for (const [k, l] of Object.entries(st.lists)) {
-      if (!l.ids || !l.ids.length) continue;
       let prev = -1;
-      lists[k] = [l.name, l.ids.map((i) => { const d = i - prev; prev = i; return d; })];
+      if (l.ids && l.ids.length) lists[k] = [l.name, l.ids.map((i) => { const d = i - prev; prev = i; return d; })];
     }
-    const out = { v: 1, at: new Date().toISOString().slice(0, 10), min: st.min, cutPage: st.cutPage, films: st.films, lists };
-    // The films in title order (indexes), so the store needn't sort 80,000 titles on every visit.
-    out.torder = st.films.map((f, i) => [f[1], fileKey(f[1]), yearOf(f[1]), i]).sort(keyCmp).map((e) => e[3]);
-    if (st.info && st.info.some((x) => x && x.length > 1)) {
-      // [lid, runtime, primary language, original language, [director index], type]
-      const people = [], at = new Map();
-      const pid = (n) => { if (!at.has(n)) { at.set(n, people.length); people.push(n); } return at.get(n); };
-      const og = st.origin || {};
-      out.info = st.info.map((x, i) => (x && x.length > 1 ? [x[0], x[1], x[2], x[3], (x[4] || []).map(pid), x[5] || 0, og[i] || 0] : x ? [x[0]] : 0));
-      out.people = people;
-      out.langNames = st.langNames || {};
-    }
-    if (st.views) out.views = st.films.map((f, i) => st.views[i] || 0);
-    if (st.fx) {
-      // Companies (2+ films) and top-billed cast (2+ films): names once, and
-      // each film's as indexes (fco / fcast; 0 for none); US age ratings.
-      const table = (pick, names, min) => {
-        const count = new Map();
-        for (const x of Object.values(st.fx)) if (x) for (const id of pick(x)) count.set(id, (count.get(id) || 0) + 1);
-        const keep = [...count].filter(([, c]) => c >= min).sort((a, b) => b[1] - a[1]).map(([id]) => id);
-        const at = new Map(keep.map((id, n) => [id, n]));
-        return { names: keep.map((id) => names[id] || String(id)), per: st.films.map((f, i) => { const x = st.fx[i]; const ids = x ? pick(x).filter((id) => at.has(id)).map((id) => at.get(id)) : []; return ids.length ? ids : 0; }) };
-      };
-      const co = table((x) => x[0], st.coNames, 2), cast = table((x) => x[1], st.castNames, 2);
-      out.co = co.names; out.fco = co.per;
-      out.cast = cast.names; out.fcast = cast.per;
-      const certs = [];
-      // one age per film: the median of the countries' ratings (99: none)
-      out.fage = st.films.map((f, i) => { const a = st.fx[i] && st.fx[i][3] ? Object.values(st.fx[i][3]).sort((x, y) => x - y) : []; return a.length ? a[Math.floor((a.length - 1) / 2)] : 99; });
-      out.fcert = st.films.map((f, i) => { const c = st.fx[i] && st.fx[i][2]; if (!c) return 0; let k = certs.indexOf(c); if (k < 0) { certs.push(c); k = certs.length - 1; } return k + 1; });
-      out.certs = certs;
-      // How each film was released, folded to [US types, other types, first
-      // type, services, days from first theatrical to first digital, the first
-      // release's year] (0: unknown)
-      out.frel = st.films.map((f, i) => {
-        const x = st.fx[i] && st.fx[i][4];
-        if (!x) return 0;
-        const [svc, ...rs] = x;
-        if (!rs.length && !svc) return 0;
-        let usM = 0, anyM = 0;
-        for (const [t, , us] of rs) { if (us) usM |= 1 << t; else anyM |= 1 << t; }
-        const ref = rs.some((r) => r[2]) ? rs.filter((r) => r[2]) : rs;
-        const first = ref.filter((r) => r[0] !== 1).sort((a, b) => a[1] - b[1])[0];
-        const th = ref.filter((r) => r[0] === 2 || r[0] === 3).sort((a, b) => a[1] - b[1])[0];
-        const dg = ref.filter((r) => r[0] === 4).sort((a, b) => a[1] - b[1])[0];
-        return [usM, anyM, first ? first[0] : 0, svc, th && dg ? dg[1] - th[1] : null, first ? new Date(first[1] * 864e5).getUTCFullYear() : 0];
-      });
-    }
-    if (st.fx && st.setNames) {
+    // Names once, commonest first (those that `min` films share), and each film's as indexes into them.
+    const table = (of, min) => {
+      const count = new Map(), all = st.films.map((f, i) => of(i) || NONE);
+      for (const l of all) for (const s of l) count.set(s, (count.get(s) || 0) + 1);
+      const keep = [...count].filter(([, c]) => c >= min).sort((a, b) => b[1] - a[1]).map(([s]) => s), at = new Map(keep.map((s, n) => [s, n]));
+      return [keep, all.map((l) => { const ids = l.filter((s) => at.has(s)).map((s) => at.get(s)); return ids.length ? ids : 0; })];
+    };
+    const fx = (n) => (i) => (st.fx[i] || NONE)[n], [people, by] = table((i) => (st.info[i] || NONE)[4], 1), [certs, cert] = table((i) => (fx(2)(i) ? [fx(2)(i)] : NONE), 1);
+    const [co, fco] = table(fx(0), 2), [cast, fcast] = table(fx(1), 2), [kw, fkw] = table(fx(4), 3), sets = new Map(), year = (i) => yearOf(st.films[i][1]) || 1e4;
+    st.films.forEach((f, i) => { const c = fx(6)(i); if (c) (sets.get(c) || sets.set(c, []).get(c)).push(i); });
+    const now = (slug) => { const w = st.was[slug]; return w && w[0] !== slug ? now(w[0]) : slug; };
+    return {
+      v: 1, at: new Date().toISOString().slice(0, 10), min: st.min, cutPage: st.cutPage, films: st.films, lists,
+      // the films in title order, so the store needn't sort 80,000 titles on every visit
+      torder: st.films.map((f, i) => [f[1], fileKey(f[1]), yearOf(f[1]), i]).sort(keyCmp).map((e) => e[3]),
+      // [Letterboxd id, runtime, primary language, original language, [director], type, [country of origin]]
+      info: per((i) => { const x = st.info[i]; return x && (x.length > 1 ? [x[0], x[1], x[2], x[3], by[i] || [], x[5] || 0, st.origin[i] || 0] : x); }), people, langNames: st.langNames,
+      views: per((i) => st.views[i]), co, fco, cast, fcast, kw, fkw, certs, fcert: per((i) => cert[i] && cert[i][0] + 1), fage: st.films.map((f, i) => fx(3)(i) ?? 99), frel: per(fx(5)),
       // TMDB's collections with two or more of our films, in release order: [id, name, [film]]
-      const sets = new Map();
-      st.films.forEach((f, i) => { const c = st.fx[i] && st.fx[i][5]; if (c) (sets.get(c) || sets.set(c, []).get(c)).push(i); });
-      out.fr = [...sets].filter(([, l]) => l.length > 1).map(([c, l]) => [`t${c}`, st.setNames[c].replace(/ Collection$/, ""), l.sort((a, b) => (yearOf(st.films[a][1]) || 1e4) - (yearOf(st.films[b][1]) || 1e4) || a - b)]);
-    }
-    if (st.sim) out.sim = st.films.map((f, i) => (st.sim[i] && st.sim[i].length ? st.sim[i] : 0));
-    if (st.kw) {
-      // TMDB keywords used by 3+ films: their names once (kw), and each
-      // film's as indexes into that list (fkw; 0 when it has none).
-      const count = new Map();
-      for (const ids of Object.values(st.kw)) for (const id of ids) count.set(id, (count.get(id) || 0) + 1);
-      const keep = [...count].filter(([, c]) => c >= 3).sort((a, b) => b[1] - a[1]).map(([id]) => id);
-      const at = new Map(keep.map((id, n) => [id, n]));
-      out.kw = keep.map((id) => st.kwNames[id] || String(id));
-      out.fkw = st.films.map((f, i) => { const ids = (st.kw[i] || []).filter((id) => at.has(id)).map((id) => at.get(id)); return ids.length ? ids : 0; });
-    }
-    return out;
+      fr: [...sets].filter(([, l]) => l.length > 1).map(([c, l]) => [`t${c}`, st.sets[c], l.sort((a, b) => year(a) - year(b) || a - b)]),
+      sim: per((i) => (st.sim[i] || NONE).length && st.sim[i]), tmdb: per((i) => st.tmdb[i]),
+      // films whose address has changed: old -> new
+      was: Object.fromEntries(Object.keys(st.was).filter((s) => now(s) !== s).map((s) => [s, now(s)])),
+    };
   }
-  const downloadCatalogue = () => saveFile("catalogue.json", catalogueJSON());
   async function openCatBuild() {
     const b = $(".lbs-catbuild", root);
     b.hidden = !b.hidden;
-    if (!catJob.st) catJob.st = (await idbGet(CAT_KEY).catch(() => null)) || null;
+    if (b.hidden) return;
+    await catOpen();
+    if (!catJob.running) { catJob.known = await catKnown(); catCount(); }
     renderCatBuild();
   }
-
 
   function pickLogo(slug, n) {
     if (n === 0 || n === "") delete logoPicks[slug];
@@ -8060,25 +7903,18 @@
     if (act === "cat-close") { $(".lbs-catbuild", root).hidden = true; return; }
     if (act === "cat-stop") { catJob.running = false; catJob.msg = "pausing after the requests in flight…"; return renderCatBuild(); }
     if (act === "cat-start") { runCatJob(); return; }
-    if (act === "cat-save") return downloadCatalogue();
-    if (act === "cat-details") {
-      if (!catJob.st) return;
-      if (catJob.st.info) catJob.st.info = catJob.st.info.map((x) => (x ? [x[0]] : null)); // read them again
-      catJob.st.phase = catJob.st.info && catJob.st.info.some(Boolean) ? "details" : "lids";
-      return runCatJob();
-    }
-    if (act === "cat-views") { if (!catJob.st) return; catJob.st.phase = "views"; return runCatJob(); }
-    if (act === "cat-similar") { if (!catJob.st) return; catJob.st.phase = "similar"; return runCatJob(); }
-    if (act === "cat-facts") { if (!catJob.st) return; catJob.st.phase = "facts"; return runCatJob(); }
-    if (act === "cat-deep") { if (!catJob.st) return; catJob.st.phase = "deep"; return runCatJob(); }
-    if (act === "cat-keywords") { if (!catJob.st) return; catJob.st.phase = "keywords"; return runCatJob(); }
+    if (act === "cat-save") return saveFile("catalogue.json", catalogueJSON());
     if (act === "cat-try") {
       // Stock the store from the finished job, in this tab only (nothing published).
       useCatalogue(JSON.parse(JSON.stringify(catalogueJSON())));
       stock = stockFromCatalogue(); defaults = null; lib = null;
       return render();
     }
-    if (act === "cat-reset") { catJob.st = catBlank(); idbDel(CAT_KEY).catch(() => {}); return renderCatBuild(); }
+    if (act === "cat-reset") return ask("Read Letterboxd’s popular films again? It takes about an hour, and nothing that’s known about the others is lost.", async () => {
+      if (catJob.st.phase === "fill") await idbPut(CAT_KNOWN, catalogueJSON());
+      catJob.st = catBlank();
+      runCatJob();
+    }, "Yes, read them");
     if (act === "logo-build") { const b = $(".lbs-logobuild", root); b.hidden = !b.hidden; return renderLogoBuild(); }
     if (act === "logo-close") { $(".lbs-logobuild", root).hidden = true; return; }
     if (act === "logo-stop") { logoJob.running = false; return renderLogoBuild(); }
@@ -8087,9 +7923,8 @@
     if (act === "logo-start") {
       const input = $(".lbs-tmdb-key", root);
       if (input && input.value.trim()) writeJSON(TMDB_KEY, input.value.trim());
-      const key = readJSON(TMDB_KEY, "");
-      if (!key) { logoJob.error = "Paste your TMDB key first."; return renderLogoBuild(); }
-      runLogoJob(key);
+      if (!readJSON(TMDB_KEY, "")) logoJob.error = "Paste your TMDB key first.";
+      else runLogoJob();
       return renderLogoBuild();
     }
     if (act === "close") return leaveStore();
