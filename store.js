@@ -456,6 +456,22 @@
     synced[HOUSE_KEY] = Math.max((houseLocal && houseLocal._at) || 0, savedAt(HOUSE_KEY));
     await mergeMineIntoHouse();
   }
+  // Films whose address has changed on Letterboxd (the catalogue's `was`): what
+  // you've filed, starred or picked for one follows it.
+  function followRenames() {
+    const was = (catalogue && catalogue.was) || {}, H = houseLocal || {};
+    let n = 0;
+    const keys = (o) => { for (const s of Object.keys(was)) if (o && s in o) { if (!(was[s] in o)) o[was[s]] = o[s]; delete o[s]; n++; } };
+    const list = (l) => { (l || NONE).forEach((x, i) => { const s = Array.isArray(x) ? x[0] : x; if (Object.hasOwn(was, s)) { l[i] = Array.isArray(x) ? [was[s], ...x.slice(1)] : was[s]; n++; } }); };
+    keys(H.place); keys(H.removed); list(H.held); Object.values(H.index || {}).forEach(list);
+    if (n) persist(HOUSE_KEY, houseLocal);
+    n = 0;
+    keys(mine.place); keys(mine.colors); keys(mine.wash); list(mine.held); Object.values(mine.franchises || {}).forEach((f) => list(f.films));
+    if (n) saveMine();
+    n = 0;
+    keys(logoPicks);
+    if (n) writeJSON(LOGO_PICK_KEY, logoPicks);
+  }
   /* One store (see ONE_STORE): fold your own shelves into the house plan, once.
    * Your shelves win wherever the two disagree. A copy of them as they were
    * is kept in IndexedDB ("premerge-mine") first. */
@@ -586,7 +602,7 @@
     }
     return { at: j.at, films: j.films, lists, info: Array.isArray(j.info) ? j.info : null, people: j.people || [], langNames: j.langNames || {}, kw: Array.isArray(j.kw) ? j.kw.map((x) => x.replace(/\s+/g, " ").trim()) : null, fkw: Array.isArray(j.fkw) ? j.fkw : null,
       co: j.co || null, fco: j.fco || null, cast: j.cast || null, fcast: j.fcast || null, certs: j.certs || null, fcert: j.fcert || null, fage: Array.isArray(j.fage) ? j.fage : null, views: Array.isArray(j.views) ? j.views : null, frel: Array.isArray(j.frel) ? j.frel : null,
-      torder: Array.isArray(j.torder) && j.torder.length === j.films.length ? j.torder : null, fr: Array.isArray(j.fr) ? j.fr : null, sim: Array.isArray(j.sim) ? j.sim : null, tmdb: j.tmdb || null, was: j.was || {} };
+      torder: Array.isArray(j.torder) && j.torder.length === j.films.length ? j.torder : null, fr: Array.isArray(j.fr) ? j.fr : null, sim: Array.isArray(j.sim) ? j.sim : null, tmdb: j.tmdb || null, was: j.was || {}, gone: j.gone || [] };
   }
   function useCatalogue(j) {
     const C = readCatalogue(j);
@@ -816,8 +832,8 @@
       const at = place.get(lead[0]);
       for (const [s, n] of fr.films) { place.set(s, at); if (!names.has(s)) names.set(s, n); }
     }
-    // Films taken out of the store.
-    for (const slug of Object.keys(H.removed || {})) place.delete(slug);
+    // Films taken out of the store, or off Letterboxd.
+    for (const slug of [...Object.keys(H.removed || {}), ...((catalogue && catalogue.gone) || [])]) place.delete(slug);
     // A film whose folder was deleted drops one level: to its category's
     // General; a deleted category's films go back to Uncategorized.
     const home = (sub) => {
@@ -1046,7 +1062,7 @@
   function render() {
     if (catState === "idle") {
       Promise.all([loadCatalogue(), loadSaved(), loadRules()]).then(() => {
-        if (catalogue) { stock = stockFromCatalogue(); defaults = null; lib = null; }
+        if (catalogue) { followRenames(); stock = stockFromCatalogue(); defaults = null; lib = null; }
         if (root && !root.hidden) render();
         if (mergedNote) { setTimeout(() => toast(mergedNote), 800); mergedNote = ""; }
       });
@@ -2372,7 +2388,8 @@
     });
     for (const [key, l] of C.lists) { const ids = [...l.set].filter((o) => added.has(o)).map((o) => added.get(o)); if (ids.length) { const L = (st.lists[key] ||= { name: l.name, ids: [] }); L.ids = [...L.ids, ...ids]; } }
     for (const [id, name, l] of C.fr || []) { const k = +id.slice(1); st.sets[k] ||= name; for (const o of l) set.set(o, k); }
-    for (const [a, b] of Object.entries(C.was || {})) st.was[a] ||= [b];
+    for (const [a, b] of Object.entries(C.was || {})) if (!(a in st.was)) st.was[a] = [b];
+    for (const a of C.gone || []) if (!(a in st.was)) st.was[a] = 0;
     const names = (table, per, o) => (per && per[o] ? per[o].map((n) => table[n]) : []), year = new Date().getFullYear();
     for (const [o, i] of to) {
       const x = C.info && C.info[o], y = yearOf(C.films[o][1]);
@@ -2694,8 +2711,8 @@
       // TMDB's collections with two or more of our films, in release order: [id, name, [film]]
       fr: [...sets].filter(([, l]) => l.length > 1).map(([c, l]) => [`t${c}`, st.sets[c], l.sort((a, b) => year(a) - year(b) || a - b)]),
       sim: per((i) => (st.sim[i] || NONE).length && st.sim[i]), tmdb: per((i) => st.tmdb[i]),
-      // films whose address has changed: old -> new
-      was: Object.fromEntries(Object.keys(st.was).filter((s) => now(s) !== s).map((s) => [s, now(s)])),
+      // films whose address has changed (old -> new), and those Letterboxd has taken down
+      was: Object.fromEntries(Object.keys(st.was).filter((s) => st.was[s] && now(s) !== s).map((s) => [s, now(s)])), gone: Object.keys(st.was).filter((s) => !st.was[s]),
     };
   }
   async function openCatBuild() {
