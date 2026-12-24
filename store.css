@@ -1155,7 +1155,7 @@ html.lbs-open {
 .lbs-sim-film:hover small {
   color: #fff;
 }
-/* Where it goes: the neighbours' folders, any folder by name, the next film */
+/* Where it goes: the folders that fit it best, any folder by name, the next film */
 .lbs-sort {
   margin: 0 0 14px;
   padding: 2px 12px 12px;
@@ -1166,7 +1166,7 @@ html.lbs-open {
 .lbs-sort-go {
   all: unset;
   display: grid;
-  grid-template-columns: auto 1fr;
+  grid-template-columns: auto 1fr auto;
   column-gap: 8px;
   width: 100%;
   margin-top: 4px;
@@ -1196,6 +1196,7 @@ html.lbs-open {
   font-size: 13px;
 }
 .lbs-sort-go small {
+  grid-column: 2 / -1;
   overflow: hidden;
   color: #9ab;
   font-size: 11px;
@@ -1203,6 +1204,7 @@ html.lbs-open {
   white-space: nowrap;
 }
 .lbs-sort-go:hover b,
+.lbs-sort-go:hover em,
 .lbs-sort-go:hover small {
   color: #0b1014;
 }
@@ -3439,22 +3441,67 @@ html.lbs-open {
 }
 .lbs-lib-nofilter.-on { background: #40bcf4; color: #0b1014; }
 
-/* Right-click menu: locks (like a star rating) */
-.lbs-ctx-locks { display: flex; gap: 2px; padding: 2px 6px 6px; }
-.lbs-ctx .lbs-ctx-locks .lbs-lock {
+/* Stars ("this DEFINITELY belongs here") and scores (how well a film fits its folder) */
+.lbs-marks,
+.lbs-lib-row > .lbs-marks { flex: none; display: inline-flex; align-items: center; gap: 3px; overflow: visible; }
+.lbs-marks button { all: unset; box-sizing: border-box; text-align: center; cursor: pointer; }
+.lbs-marks .lbs-star { width: 18px; color: #789; font: 14px/18px Arial, sans-serif; }
+.lbs-marks .lbs-star.-on { color: #ffc53d; }
+.lbs-marks .lbs-star:hover { color: #ffe08a; }
+.lbs-marks .lbs-score { min-width: 28px; padding: 2px 5px; border-radius: 9px; background: #21362a; color: #9fe0b4; font: 700 11px/1.3 Arial, sans-serif; font-variant-numeric: tabular-nums; }
+.lbs-marks .lbs-score.-mid { background: #22303b; color: #bcd; }
+.lbs-marks .lbs-score.-off { background: #47361a; color: #ffcf7d; }
+.lbs-marks .lbs-score.-none { background: none; box-shadow: inset 0 0 0 1px #2f3c48; color: #789; }
+.lbs-marks .lbs-score:hover { background: #40bcf4; color: #0b1014; }
+.lbs-marks button:focus-visible { outline: 2px solid #40bcf4; outline-offset: 1px; }
+/* in a row, an empty star waits for the pointer */
+:is(.lbs-lib-row, .lbs-lv-row) .lbs-star:not(.-on) { opacity: 0; }
+:is(.lbs-lib-row, .lbs-lv-row):hover .lbs-star,
+:is(.lbs-lib-row, .lbs-lv-row) .lbs-star:focus-visible { opacity: 1; }
+.lbs-fwhere .lbs-marks { margin-left: 8px; vertical-align: middle; }
+.lbs-fwhere .lbs-marks .lbs-star { width: 22px; font-size: 18px; }
+.lbs-lib-head .lbs-lib-scores {
   all: unset;
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 24px;
+  flex: none;
+  padding: 4px 10px;
   border-radius: 5px;
-  color: #fff;
+  background: #1a2129;
+  color: #9ab;
+  font: 700 11px Arial, sans-serif;
   cursor: pointer;
 }
-.lbs-ctx .lbs-ctx-locks .lbs-lock svg { width: 15px; height: 15px; }
-.lbs-ctx .lbs-ctx-locks .lbs-lock:hover:not([disabled]) { background: #2c3440; }
-.lbs-ctx .lbs-ctx-locks .lbs-lock.-on { color: #00e054; }
-.lbs-ctx .lbs-ctx-locks .lbs-lock[disabled] { color: #4a5560; cursor: default; }
+.lbs-lib-head .lbs-lib-scores:hover { color: #fff; }
+.lbs-lib-head .lbs-lib-scores.-on { background: #21362a; color: #9fe0b4; }
+.lbs-lib-head .lbs-lib-scores:focus-visible { outline: 2px solid #40bcf4; }
+.lbs-lib-pane.-l .lbs-lib-head .lbs-lib-scores { display: none; }
+/* the list's head: the view, Scores, the search and ✕ on one line; the order and the filters under them */
+.lbs-lib-head.-lv .lbs-lib-x { order: 1; }
+.lbs-lib-head.-lv::after { content: ""; order: 1; flex-basis: 100%; }
+.lbs-lib-head.-lv :is(.lbs-lv-sort, .lbs-lv-ftoggle) { order: 2; }
+.lbs-lib-pane.-l .lbs-lib-head.-lv::after { display: none; }
+/* A score's drop-down: the folders that fit best, and why */
+.lbs-ctx p { max-width: 300px; margin: 0; padding: 2px 10px 6px; color: #9ab; font-size: 12px; line-height: 1.4; }
+.lbs-ctx button.lbs-score-to { display: flex; align-items: center; gap: 9px; max-width: 360px; }
+.lbs-score-to em,
+.lbs-sort-go em { flex: none; min-width: 20px; color: #9fe0b4; font: 700 13px Arial, sans-serif; font-variant-numeric: tabular-nums; text-align: right; }
+.lbs-score-to span { min-width: 0; }
+.lbs-score-to i { color: #789; font-size: 11px; }
+.lbs-score-to small { display: block; overflow: hidden; color: #8b9bab; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.lbs-ctx button.lbs-score-to:is(:hover, :focus-visible):not([disabled]) :is(em, small, i) { color: inherit; }
+/* The Report */
+.lbs-ask-card.lbs-report { display: flex; flex-direction: column; width: min(860px, 94vw); max-height: 86vh; box-sizing: border-box; }
+.lbs-report h3 { margin: 0 0 8px; color: #fff; font: 700 17px Arial, sans-serif; }
+.lbs-report section { flex: 1; min-height: 120px; margin: 0 0 10px; overflow: auto; border-radius: 5px; background: #161b20; }
+.lbs-report table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.lbs-report th { position: sticky; top: 0; padding: 7px 10px; background: #222b34; color: #9ab; font: 700 11px Arial, sans-serif; text-align: left; }
+.lbs-report td { padding: 5px 10px; border-top: 1px solid #222a32; color: #cde; }
+.lbs-report td:nth-child(2),
+.lbs-report td:nth-child(3) { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lbs-report td:last-child { color: #8b9bab; }
+.lbs-report tbody tr { cursor: pointer; }
+.lbs-report tbody tr:hover { background: #213a4a; }
+.lbs-report tr.-low td:nth-child(3) { color: #ffcf7d; }
+.lbs-report small { color: #789; }
 
 /* Floating trailer player */
 .lbs-trailer {
