@@ -5541,42 +5541,29 @@
       return { keys, names, per };
     };
     const country = multi("country/");
-    // Country of origin: TMDB's when we have it; otherwise a film with one
-    // production country is from there, and a co-production goes to the
-    // country that speaks its primary language (else it keeps them all).
+    // Country of origin: TMDB's. But it guesses some from the language (a Chilean
+    // film: Spain), so one the film wasn't made in doesn't count, unless the film's
+    // in English. Of several, the ones that speak the film's language (the rest
+    // often just paid: Regretting You, DE + US). With none left: the first country
+    // it was made in that speaks its language, or else all of them.
     const origin = { keys: country.keys.slice(), names: country.names.slice(), per: new Array(N), exact: false };
     const at = new Map(origin.keys.map((k, n) => [k, n]));
     const keyFor = (slug, name) => { if (!at.has(slug)) { at.set(slug, origin.keys.length); origin.keys.push(slug); origin.names.push(name); } return at.get(slug); };
-    const ALIAS = { us: "usa", gb: "uk", kr: "south-korea", kp: "north-korea", ru: "russia", ir: "iran", cz: "czechia", va: "vatican-city", tw: "taiwan", hk: "hong-kong", mo: "macao", ps: "palestine", bo: "bolivia", ve: "venezuela", tz: "tanzania", sy: "syria", la: "laos", vn: "vietnam", md: "moldova", mk: "north-macedonia" };
+    // (where the code's English name isn't what Letterboxd calls the country, and the ones that are gone, which browsers name after what came next)
+    const ALIAS = { us: "usa", gb: "uk", xi: "uk", kr: "south-korea", kp: "north-korea", ru: "russia", ir: "iran", cz: "czechia", va: "holy-see", tw: "taiwan", hk: "hong-kong", mo: "macao", ps: "state-of-palestine", bo: "bolivia", ve: "bolivarian-republic-of-venezuela", tz: "united-republic-of-tanzania", sy: "syria", la: "laos", vn: "vietnam", md: "moldova-the-republic-of", mk: "macedonia", tr: "turkey", ba: "bosnia-and-herzegovina", cv: "cabo-verde", ci: "cote-divoire", cd: "democratic-republic-of-congo", cg: "congo", mm: "myanmar", bn: "brunei-darussalam", bs: "bahamas-the", ag: "antigua-and-barbuda", tc: "turks-and-caicos-islands", sj: "svalbard-and-jan-mayen",
+      su: "ussr", yu: "yugoslavia", cs: "serbia-and-montenegro", xc: "czechoslovakia", xg: "east-germany", an: "netherlands-antilles" };
     let regionName = null;
     try { regionName = new Intl.DisplayNames(["en"], { type: "region" }); } catch {}
-    const isoSlug = (iso) => {
-      const lo = iso.toLowerCase();
-      if (ALIAS[lo] && at.has(ALIAS[lo])) return keyFor(ALIAS[lo]);
-      const nm = regionName ? regionName.of(iso.toUpperCase()) : iso;
-      const sl = slugify(nm);
-      return at.has(sl) ? at.get(sl) : keyFor(ALIAS[lo] || sl, nm);
-    };
-    const LANG_HOME = { en: ["usa", "uk", "canada", "australia", "ireland", "new-zealand"], fr: ["france", "belgium", "canada", "switzerland"], es: ["spain", "mexico", "argentina", "colombia", "chile", "cuba", "peru"], de: ["germany", "austria", "switzerland"], it: ["italy"], ja: ["japan"], ko: ["south-korea"], zh: ["china", "taiwan", "hong-kong"], cn: ["hong-kong", "china"], hi: ["india"], ta: ["india"], te: ["india"], ml: ["india"], kn: ["india"], bn: ["india", "bangladesh"], mr: ["india"], pa: ["india"], pt: ["brazil", "portugal"], ru: ["russia"], sv: ["sweden"], da: ["denmark"], no: ["norway"], nb: ["norway"], fi: ["finland"], pl: ["poland"], tr: ["turkey"], fa: ["iran"], th: ["thailand"], id: ["indonesia"], tl: ["philippines"], nl: ["netherlands", "belgium"], el: ["greece"], hu: ["hungary"], cs: ["czechia", "czech-republic"], ro: ["romania"], he: ["israel"], ar: ["egypt", "lebanon", "saudi-arabia", "tunisia", "morocco"], uk: ["ukraine"], sr: ["serbia"], hr: ["croatia"], is: ["iceland"], et: ["estonia"], ka: ["georgia"] };
-    let exact = 0;
+    const isoSlug = (iso) => { const name = regionName ? regionName.of(iso.toUpperCase()) : iso; return keyFor(ALIAS[iso.toLowerCase()] || slugify(name), name); };
+    // (of the countries that share a language, the likelier one first)
+    const SPEAK = { en: "usa uk canada australia ireland new-zealand", fr: "france belgium canada switzerland", ca: "spain", eu: "spain", gl: "spain", es: "uruguay paraguay bolivia panama ecuador guatemala costa-rica dominican-republic nicaragua honduras el-salvador puerto-rico peru chile colombia cuba bolivarian-republic-of-venezuela argentina mexico spain", de: "germany austria switzerland east-germany", it: "italy", ja: "japan", ko: "south-korea", zh: "china taiwan hong-kong", cn: "hong-kong china", hi: "india", ta: "india", te: "india", ml: "india", kn: "india", bn: "india bangladesh", mr: "india", pa: "india", pt: "brazil portugal", ru: "russia ussr", sv: "sweden", da: "denmark", no: "norway", nb: "norway", fi: "finland", pl: "poland", tr: "turkey", fa: "iran", th: "thailand", id: "indonesia", tl: "philippines", nl: "netherlands belgium", el: "greece", hu: "hungary", cs: "czechia czechoslovakia", sk: "slovakia czechoslovakia", ro: "romania", he: "israel", ar: "iraq state-of-palestine jordan syria yemen sudan libya algeria tunisia morocco lebanon kuwait bahrain oman egypt saudi-arabia", uk: "ukraine", sr: "serbia yugoslavia", sh: "yugoslavia", hr: "croatia yugoslavia", is: "iceland", et: "estonia", ka: "georgia" };
+    const homes = Object.fromEntries(Object.entries(SPEAK).map(([l, s]) => [l, s.split(" ").map((x) => at.get(x)).filter((n) => n != null)]));
     for (let i = 0; i < N; i++) {
-      const row = C.info && C.info[i];
-      const lang = row && (row[2] || row[3]);
-      const pref = lang && LANG_HOME[lang];
-      if (row && Array.isArray(row[6]) && row[6].length) {
-        // TMDB often lists a financier's country too (Regretting You: DE + US).
-        // When some of the listed countries speak the film's main language,
-        // keep just those.
-        let t = row[6].map(isoSlug);
-        if (t.length > 1 && pref) { const home = new Set(pref.map((sl) => at.get(sl)).filter((n) => n != null)); const k = t.filter((n) => home.has(n)); if (k.length) t = k; }
-        origin.per[i] = t; exact++; continue;
-      }
-      const prod = country.per[i];
-      if (!prod || prod.length <= 1) { origin.per[i] = prod; continue; }
-      const pick = pref && pref.map((sl) => at.get(sl)).find((n) => n != null && prod.includes(n));
-      origin.per[i] = pick != null ? [pick] : prod;
+      const row = (C.info && C.info[i]) || NONE, tongue = row[2] || row[3], home = homes[tongue] || NONE, made = country.per[i] || NONE, told = Array.isArray(row[6]) ? [...new Set(row[6].map(isoSlug))] : NONE;
+      const real = tongue === "en" || !made.length ? told : told.filter((n) => made.includes(n)), spoken = real.filter((n) => home.includes(n)), first = home.find((n) => made.includes(n));
+      origin.per[i] = spoken.length ? spoken : real.length && real.length === told.length ? real : first != null ? [first] : made.length ? made : told;
+      if (told.length) origin.exact = true;
     }
-    origin.exact = exact > 0;
     let lang, primary = false;
     if (C.info) {
       // one primary language per film (what Letterboxd shows as "Primary Language")
