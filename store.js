@@ -900,7 +900,7 @@
       for (const sid of c.subs) { const o2 = H.subOrder[sid]; const k2 = (id) => { const i = o2 ? o2.indexOf(id) : -1; return i < 0 ? 1e6 : i; }; subs.get(sid).niches.sort((a, b) => k2(a) - k2(b) || byName(subs)(a, b)); }
     }
     const rank = (lib && lib.rank) || new Map(stock.films.map(([slug], i) => [slug, i]));
-    lib = { genres, cats, subs, place, names, inSub, count, rank, frs, frOf, frNo: new Map(Object.keys(frs).map((id, k) => [id, k])) };
+    lib = { genres, cats, subs, place, names, inSub, count, rank, home, frs, frOf, frNo: new Map(Object.keys(frs).map((id, k) => [id, k])) };
     return lib;
   }
 
@@ -4499,16 +4499,24 @@
   function loadMoves(d) {
     const held = new Set(house().held.map(([x]) => x)), go = new Map(), was = (catalogue && catalogue.was) || {};
     let stay = 0;
-    for (const [to, from, slugs, star] of d.moves) for (const s of slugs) { const x = Object.hasOwn(was, s) ? was[s] : s; if (lib.place.get(x) === from && !held.has(x) && !isStar(x)) go.set(x, [to, star, to !== from]); else stay++; }
-    const said = house().meanings, told = Object.entries(d.meanings || {}).filter(([k, v]) => said[k] !== v), cats = Object.entries(d.cats || {}).filter(([id]) => !lib.cats.has(id));
-    if (!go.size && !told.length) return toast(`${d.title}: nothing left to do.`);
+    // (where a film was filed, not where its franchise shows it)
+    const filed = (x) => lib.home((house().place[x] || [defaults.get(x)])[0]);
+    for (const [to, from, slugs, star] of d.moves) for (const s of slugs) {
+      const x = Object.hasOwn(was, s) ? was[s] : s, at = filed(x);
+      if (!lib.place.has(x)) continue; // banned, or off Letterboxd
+      // a starred film only moves if the file stars it where it's going
+      if (at === from && !held.has(x) && (!isStar(x) || (star && to !== from))) go.set(x, [to, star, to !== from]);
+      else if (at !== to || (star && !isStar(x))) stay++;
+    }
+    const said = house().meanings, told = Object.entries(d.meanings || {}).filter(([k, v]) => said[k] !== v), fresh = Object.entries({ ...d.cats, ...d.subs }).filter(([id]) => !lib.cats.has(id) && !lib.subs.has(id)), named = Object.entries(d.names || {}).filter(([id, n]) => nameOf(id) !== n);
+    if (!go.size && !told.length && !fresh.length && !named.length) return toast(`${d.title}: nothing left to do.`);
     const moving = [...go.values()].filter((x) => x[2]).length, starring = go.size - moving;
-    const does = [moving && `move ${plural(moving, "film")}`, starring && `star ${plural(starring, "film")} where ${starring === 1 ? "it is" : "they are"}`, cats.length && `add ${plural(cats.length, "folder")}`, told.length && `note what ${plural(told.length, "folder")} ${told.length === 1 ? "stands" : "stand"} for, for the scores`].filter(Boolean).join(", ").replace(/, ([^,]*(?:, for the scores)?)$/, " and $1");
+    const does = [moving && `move ${plural(moving, "film")}`, starring && `star ${plural(starring, "film")} where ${starring === 1 ? "it is" : "they are"}`, fresh.length && `add ${plural(fresh.length, "folder")}`, named.length && `rename ${plural(named.length, "folder")}`, told.length && `note what ${plural(told.length, "folder")} ${told.length === 1 ? "stands" : "stand"} for, for the scores`].filter(Boolean).join(", ").replace(/, ([^,]*(?:, for the scores)?)$/, " and $1");
     ask(
       `<b>${esc(d.title)}</b>: ${does}?` + (stay ? `<br><small>${fmt(stay)} you’ve starred, moved or picked up since will stay as they are.</small>` : ""),
       () => houseEdit(`${d.title}: ${moving ? `moved ${plural(moving, "film")}` : starring ? `starred ${plural(starring, "film")}` : "noted"}.`, (H) => {
         H.meanings = { ...H.meanings, ...d.meanings };
-        for (const [id, c] of cats) putCat(H, id, c);
+        for (const [id, c] of Object.entries(d.cats || {})) if (!lib.cats.has(id)) putCat(H, id, c);
         for (const [id, c] of Object.entries(d.subs || {})) if (!lib.subs.has(id)) H.subs[id] = c;
         for (const [id, name] of Object.entries(d.names || {})) putName(H, id, name);
         for (const [x, [to, star]] of go) H.place[x] = spot(to, lib.names.get(x) || x, star);
