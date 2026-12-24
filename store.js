@@ -397,15 +397,21 @@
     shared = next;
   }
   // Franchises: the catalogue's (TMDB's collections), then everyone's, then
-  // yours. The catalogue's leave out films that are in one of the others, or
-  // no longer in the store; one you've undone is kept with no films, so it
-  // stays undone.
-  function allFranchises() {
+  // yours. The catalogue's never move a film you've filed: each is the films
+  // that share a folder (the one most of them are in), and those not filed yet.
+  // They leave out films that are in one of the others, or no longer in the
+  // store; one you've undone is kept with no films, so it stays undone.
+  function allFranchises(place = lib.place) {
     const out = {}, own = {};
     for (const [id, f] of Object.entries(shared.franchises)) own[id] = { ...f, films: f.films.map((x) => (Array.isArray(x) ? x : [x, (lib && lib.names.get(x)) || x])) };
     Object.assign(own, mine.franchises || {});
     const taken = new Set([...Object.values(own).flatMap((f) => f.films.map(([x]) => x)), ...Object.keys(house().removed || {})]);
-    for (const [id, name, l] of (catalogue && catalogue.fr) || []) if (!own[id]) out[id] = { name, films: l.map((i) => catalogue.films[i]).filter(([x]) => !taken.has(x)).map(([x, n]) => [x, n]) };
+    for (const [id, name, l] of (catalogue && catalogue.fr) || []) {
+      if (own[id]) continue;
+      const films = l.map((i) => catalogue.films[i]).filter(([x]) => !taken.has(x)), at = (x) => (place.get(x) || UNCAT_SUB), filed = films.map(([x]) => at(x)).filter((s) => s !== UNCAT_SUB), n = (s) => filed.filter((x) => x === s).length;
+      const home = filed.reduce((a, s) => (n(s) > n(a) ? s : a), filed[0]);
+      out[id] = { name, films: films.filter(([x]) => !home || at(x) === UNCAT_SUB || at(x) === home).map(([x, t]) => [x, t]) };
+    }
     return Object.fromEntries(Object.entries({ ...out, ...own }).filter(([, f]) => f.films.length > 1));
   }
 
@@ -824,7 +830,7 @@
       }
     }
     // Franchises: every film sits where the first one you've filed sits. frOf: film -> its franchise.
-    const frs = allFranchises(), frOf = new Map();
+    const frs = allFranchises(place), frOf = new Map();
     for (const [fid, fr] of Object.entries(frs)) for (const [s2] of fr.films) if (!frOf.has(s2)) frOf.set(s2, fid);
     for (const fr of Object.values(frs)) {
       const lead = fr.films.find(([s]) => (place.get(s) || UNCAT_SUB) !== UNCAT_SUB) || fr.films.find(([s]) => place.has(s));
@@ -894,7 +900,7 @@
       for (const sid of c.subs) { const o2 = H.subOrder[sid]; const k2 = (id) => { const i = o2 ? o2.indexOf(id) : -1; return i < 0 ? 1e6 : i; }; subs.get(sid).niches.sort((a, b) => k2(a) - k2(b) || byName(subs)(a, b)); }
     }
     const rank = (lib && lib.rank) || new Map(stock.films.map(([slug], i) => [slug, i]));
-    lib = { genres, cats, subs, place, names, inSub, count, rank, frs, frOf };
+    lib = { genres, cats, subs, place, names, inSub, count, rank, frs, frOf, frNo: new Map(Object.keys(frs).map((id, k) => [id, k])) };
     return lib;
   }
 
@@ -1303,18 +1309,14 @@
   }
   // A franchise's films come together, in franchise order, where #1 falls.
   function groupFranchises(list) {
-    const frs = Object.values(lib.frs);
-    if (!frs.length) return list;
-    const owner = new Map();
-    frs.forEach((fr, k) => fr.films.forEach(([s], i) => owner.set(s, [k, i])));
-    const out = [], done = new Set();
+    const { frOf, frs, frNo } = lib, out = [], done = new Set();
     const bySlug = new Map(list.map((f) => [f.slug, f]));
     for (const f of list) {
-      const o = owner.get(f.slug);
-      if (!o) { out.push(f); continue; }
-      if (done.has(o[0])) continue;
-      done.add(o[0]);
-      for (const [s] of frs[o[0]].films) if (bySlug.has(s)) out.push({ ...bySlug.get(s), fr: o[0], blk: f.blk });
+      const id = frOf.get(f.slug);
+      if (!id) { out.push(f); continue; }
+      if (done.has(id)) continue;
+      done.add(id);
+      for (const [s] of frs[id].films) if (bySlug.has(s)) out.push({ ...bySlug.get(s), fr: frNo.get(id), blk: f.blk });
     }
     return out;
   }
@@ -1800,8 +1802,8 @@
       }
     }
     // Franchise stickers: one per unbroken run of a franchise on a shelf.
-    const frList = Object.values(allFranchises());
-    const frIds = Object.keys(allFranchises());
+    const frList = Object.values(lib.frs);
+    const frIds = Object.keys(lib.frs);
     const stickers = [];
     for (const list of chunks.values()) {
       let run = null;
@@ -4659,9 +4661,9 @@
       const n = fr ? fr.films.length : fcount ? fcount.get(id) || 0 : lib.count.get(id) || 0;
       const name = esc(nameOf(id));
       return `<li class="lbs-lib-row lbs-folder${fr ? " -fr" : ""}${path.includes(id) ? " -on" : ""}${fsel.has(id) ? " -msel" : ""}${!fr && fcount && !n ? " -dim" : ""}" data-act="lib-open" data-side="${side}" data-id="${esc(id)}"` +
-      (fr ? "" : ` data-drop="${esc(id)}"${canEdit(id) || (toHouse() && lib.genres.has(id)) ? ' data-lfold="1"' : ""}`) + `>` +
+      (fr ? ` title="Franchise"` : ` data-drop="${esc(id)}"${canEdit(id) || (toHouse() && lib.genres.has(id)) ? ' data-lfold="1"' : ""}`) + `>` +
       `${ICON_FOLDER}<span>${name}</span>` +
-      (fr ? `<em class="-frtag">Franchise</em>${marksHTML(id)}` : selPath.includes(id) ? `<em>here</em>` : "") +
+      (fr ? marksHTML(id) : selPath.includes(id) ? `<em>here</em>` : "") +
       `<small>${!fr && fcount ? `${fmt(n)} / ${fmt(lib.count.get(id) || 0)}` : fmt(n)}</small>` +
       (fr || canEdit(id) ? `<button type="button" class="lbs-lib-ren" data-act="lib-ren" data-id="${esc(id)}" aria-label="Rename ${name}" title="Rename">✎</button>` : "") +
       (!fr && canDel(id) ? `<button type="button" class="lbs-lib-del" data-act="lib-del" data-id="${esc(id)}" aria-label="Delete ${name}" title="Delete">${ICON_CLOSE}</button>` : "") +
@@ -5656,10 +5658,11 @@
     const near = new Array(N), link = (a, b, r) => (near[a] || (near[a] = [])).push(b, r);
     (C.sim || NONE).forEach((l, i) => l && l.forEach((j, r) => { link(i, j, r); link(j, i, r); }));
     const alike = (i, fn) => { const l = near[i] || NONE; for (let k = 0; k < l.length; k += 2) fn(l[k], l[k + 1]); };
-    const all = Int32Array.from(list);
+    const all = Int32Array.from(list), series = new Map(); // film -> its collection's films, wherever they're filed
+    for (const [, , l] of C.fr || NONE) for (const i of l) series.set(i, l);
     let most = 0;
     for (let i = 0; i < N; i++) most = Math.max(most, at[i + 1] - at[i]);
-    return (traitIx = { F, N, total, most, kinds, from, kind, films, at, alike, named, list: all, means: new Map(), of: (i) => all.subarray(at[i], at[i + 1]), say: (f) => { const k = kinds[kind[f]], s = k[2][f - from[kind[f]]]; return s && k[3] != null && k[3] + s; } });
+    return (traitIx = { F, N, total, most, kinds, from, kind, films, at, alike, series, named, list: all, means: new Map(), of: (i) => all.subarray(at[i], at[i + 1]), say: (f) => { const k = kinds[kind[f]], s = k[2][f - from[kind[f]]]; return s && k[3] != null && k[3] + s; } });
   }
   // The traits a folder stands for before it has stars, any one of them: its
   // line in the plan's meanings, "tag tag kind:pattern" with a dot for a space
@@ -5700,11 +5703,11 @@
     means.forEach((m, q) => { if (m) for (const f of m.has) (stands[f] || (stands[f] = [])).push(q); });
     const meets = (i) => { const o = []; for (let a = X.at[i]; a < X.at[i + 1]; a++) for (const q of stands[X.list[a]] || NONE) if (!o.includes(q)) o.push(q); return o; };
     const tally = (i, by, M, U) => { for (const q of meets(i)) { if (inside(home[i], q)) M[q] += by; if (inside(home[i], up[q])) U[q] += by; } };
-    const slug = (i) => X.F.cat.films[i][0], kin = (i) => { const fr = lib.frs[lib.frOf.get(slug(i))]; return fr ? fr.films.map(([x]) => X.F.idx.get(x)).filter((j) => j != null) : [i]; };
+    const slug = (i) => X.F.cat.films[i][0], kin = (i) => { const fr = lib.frs[lib.frOf.get(slug(i))]; return [...new Set([i, ...(X.series.get(i) || NONE), ...(fr ? fr.films.map(([x]) => X.F.idx.get(x)).filter((j) => j != null) : NONE)])]; };
     const stars = [], own = ids.map(() => []), kids = ids.map(() => []), place = house().place;
     up.forEach((p, q) => q && kids[p].push(q));
     for (const s in place) if (isStar(s)) { const i = X.F.idx.get(s), q = leaf.get(place[s][0]); if (i != null && q != null) { home[i] = q; stars.push(i); own[q].push(i); } }
-    for (const i of stars) w[i] = lib.frOf.has(slug(i)) ? 1 / kin(i).filter((j) => home[j] >= 0).length : 1;
+    for (const i of stars) w[i] = 1 / kin(i).filter((j) => home[j] === home[i]).length;
     // What the films right in a place add up to: how many have each trait (f, c),
     // and what they add to the meanings' tallies (M, U). It's kept while they
     // stay the same, so an edit only recounts the places it touched.

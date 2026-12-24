@@ -3261,14 +3261,8 @@ html.lbs-open {
   text-align: center;
   cursor: pointer;
 }
-.lbs-lib-row.-fr .-frtag {
-  padding: 1px 6px;
-  border-radius: 8px;
-  background: #3b2f5c;
-  color: #d9ccff;
-  font: 700 9.5px Arial, sans-serif;
-  font-style: normal;
-  text-transform: uppercase;
+.lbs-lib-row.lbs-folder.-fr svg {
+  color: #a98bff;
 }
 .lbs-lib-col h5 .lbs-frbadge {
   float: right;

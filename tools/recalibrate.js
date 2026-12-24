@@ -57,7 +57,7 @@ function bench({ JUDGED, HUGE, sets, fit, misses }) {
   const by = new Map(), test = [];
   for (const i of K.stars) { const s = at(i); if (judged(s)) test.push([i, 1]); else (by.get(s) || by.set(s, []).get(s)).push(i); }
   for (const l of by.values()) for (const [, i] of l.map((i) => [rnd(), i]).sort((a, b) => a[0] - b[0]).slice(0, 25 + l.length / 20)) test.push([i, 0.25]);
-  const part = new Map(), partOf = (i) => { const u = lib.frOf.get(films[i][0]) || i; if (!part.has(u)) part.set(u, Math.floor(rnd() * 3)); return part.get(u); };
+  const part = new Map(), partOf = (i) => { const u = Math.min(...K.kin(i)); if (!part.has(u)) part.set(u, Math.floor(rnd() * 3)); return part.get(u); };
   const leaves = [...K.leaf], step = new Map(leaves.map(([s, q]) => { const l = []; K.upTo(q, (x) => x && l.push(x)); return [s, l]; }));
   // each film's evidence for its 40 likeliest folders, its own first
   const rows = test.map(([i, say]) => {
