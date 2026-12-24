@@ -405,7 +405,7 @@
     const out = {}, own = {};
     for (const [id, f] of Object.entries(shared.franchises)) own[id] = { ...f, films: f.films.map((x) => (Array.isArray(x) ? x : [x, (lib && lib.names.get(x)) || x])) };
     Object.assign(own, mine.franchises || {});
-    const taken = new Set([...Object.values(own).flatMap((f) => f.films.map(([x]) => x)), ...Object.keys(house().removed || {})]);
+    const taken = new Set([...Object.values(own).flatMap((f) => f.films.map(([x]) => x)), ...keptOut()]);
     for (const [id, name, l] of (catalogue && catalogue.fr) || []) {
       if (own[id]) continue;
       const films = l.map((i) => catalogue.films[i]).filter(([x]) => !taken.has(x)), at = (x) => (place.get(x) || UNCAT_SUB), filed = films.map(([x]) => at(x)).filter((s) => s !== UNCAT_SUB), n = (s) => filed.filter((x) => x === s).length;
@@ -430,8 +430,9 @@
   // the moderator's workspace.
   // meanings: what folders stand for, for the scores (see meaning()).
   // moved: folders dragged to a new parent ({ genre } for a category, { cat }
-  // or { cat, parent } for a subcat); removed: films taken out of the store.
-  const blankHouse = () => ({ v: 1, names: {}, hidden: [], genres: {}, cats: {}, subs: {}, place: {}, order: [], subOrder: {}, index: {}, sort: {}, held: [], wall: null, walls: {}, moved: {}, removed: {}, meanings: {} });
+  // or { cat, parent } for a subcat); removed: films taken out of the store;
+  // bans: studios whose films stay out unless you file one yourself.
+  const blankHouse = () => ({ v: 1, names: {}, hidden: [], genres: {}, cats: {}, subs: {}, place: {}, order: [], subOrder: {}, index: {}, sort: {}, held: [], wall: null, walls: {}, moved: {}, removed: {}, bans: [], meanings: {} });
   const fullHouse = (x) => { const H = { ...blankHouse(), ...(x || {}) }; delete H.locks; return H; }; // (locks: gone, but older plans still carry them)
   let houseShared = null;
   let houseLocal = null;
@@ -498,6 +499,14 @@
     mergedNote = `Merged your shelves into one store: ${fmt(Object.keys(H.place).length)} films placed.`;
   }
   let mergedNote = "";
+  // Films kept out of the store: the ones you've removed, those off Letterboxd,
+  // and a banned studio's (as the catalogue credits them), bar any you've filed.
+  function keptOut(H = house()) {
+    const C = catalogue || {}, out = new Set([...Object.keys(H.removed || {}), ...(C.gone || [])]), ks = new Set();
+    for (const name of H.bans || []) { const k = (C.co || []).indexOf(name); if (k >= 0) ks.add(k); }
+    if (ks.size) C.films.forEach(([x], i) => { if (!H.place[x] && C.fco[i] && C.fco[i].some((k) => ks.has(k))) out.add(x); });
+    return out;
+  }
   // The house plan with every field present. An edited plan already has them
   // all, so it's returned as is (a fresh copy per call was 80,000 copies per
   // list redraw); one read from storage is filled in once.
@@ -838,8 +847,7 @@
       const at = place.get(lead[0]);
       for (const [s, n] of fr.films) { place.set(s, at); if (!names.has(s)) names.set(s, n); }
     }
-    // Films taken out of the store, or off Letterboxd.
-    for (const slug of [...Object.keys(H.removed || {}), ...((catalogue && catalogue.gone) || [])]) place.delete(slug);
+    for (const slug of keptOut(H)) place.delete(slug);
     // A film whose folder was deleted drops one level: to its category's
     // General; a deleted category's films go back to Uncategorized.
     const home = (sub) => {
@@ -4492,7 +4500,8 @@
     }, "Yes, restore");
   }
   /* A list of moves made outside the store: { title, cats, subs, names, drop,
-   * meanings, moves: [[to, from, [slug], star?]] }. A film moves only if it's still in
+   * meanings, moves: [[to, from, [slug], star?]], ban: { slug: name }, bans:
+   * [studio] }, all optional. A film moves only if it's still in
    * `from`: one you've starred, moved or picked up since stays where you put it.
    * With star, it's starred there (from and to the same: starred where it is).
    * One edit, so one Undo. */
@@ -4501,7 +4510,7 @@
     let stay = 0;
     // (where a film was filed, not where its franchise shows it)
     const filed = (x) => lib.home((house().place[x] || [defaults.get(x)])[0]);
-    for (const [to, from, slugs, star] of d.moves) for (const s of slugs) {
+    for (const [to, from, slugs, star] of d.moves || []) for (const s of slugs) {
       const x = Object.hasOwn(was, s) ? was[s] : s, at = filed(x);
       if (!lib.place.has(x)) continue; // banned, or off Letterboxd
       // a starred film only moves if the file stars it where it's going
@@ -4509,21 +4518,25 @@
       else if (at !== to || (star && !isStar(x))) stay++;
     }
     const said = house().meanings, told = Object.entries(d.meanings || {}).filter(([k, v]) => said[k] !== v), fresh = Object.entries({ ...d.cats, ...d.subs }).filter(([id]) => !lib.cats.has(id) && !lib.subs.has(id)), named = Object.entries(d.names || {}).filter(([id, n]) => nameOf(id) !== n);
-    if (!go.size && !told.length && !fresh.length && !named.length) return toast(`${d.title}: nothing left to do.`);
+    const out = Object.entries(d.ban || {}).map(([s, n]) => [Object.hasOwn(was, s) ? was[s] : s, n]).filter(([x]) => lib.place.has(x)), bans = (d.bans || []).filter((n) => !house().bans.includes(n));
+    if (!go.size && !told.length && !fresh.length && !named.length && !out.length && !bans.length) return toast(`${d.title}: nothing left to do.`);
     const moving = [...go.values()].filter((x) => x[2]).length, starring = go.size - moving;
-    const does = [moving && `move ${plural(moving, "film")}`, starring && `star ${plural(starring, "film")} where ${starring === 1 ? "it is" : "they are"}`, fresh.length && `add ${plural(fresh.length, "folder")}`, named.length && `rename ${plural(named.length, "folder")}`, told.length && `note what ${plural(told.length, "folder")} ${told.length === 1 ? "stands" : "stand"} for, for the scores`].filter(Boolean).join(", ").replace(/, ([^,]*(?:, for the scores)?)$/, " and $1");
+    const list = (l) => l.join(", ").replace(/, ([^,]*)$/, " and $1"), banning = (out.length || bans.length) && `ban ${list([out.length && plural(out.length, "film"), bans.length && `everything new from ${list(bans)}`].filter(Boolean))}`;
+    const does = [banning, moving && `move ${plural(moving, "film")}`, starring && `star ${plural(starring, "film")} where ${starring === 1 ? "it is" : "they are"}`, fresh.length && `add ${plural(fresh.length, "folder")}`, named.length && `rename ${plural(named.length, "folder")}`, told.length && `note what ${plural(told.length, "folder")} ${told.length === 1 ? "stands" : "stand"} for, for the scores`].filter(Boolean).join(", ").replace(/, ([^,]*(?:, for the scores)?)$/, " and $1");
     ask(
       `<b>${esc(d.title)}</b>: ${does}?` + (stay ? `<br><small>${fmt(stay)} you’ve starred, moved or picked up since will stay as they are.</small>` : ""),
-      () => houseEdit(`${d.title}: ${moving ? `moved ${plural(moving, "film")}` : starring ? `starred ${plural(starring, "film")}` : "noted"}.`, (H) => {
+      () => houseEdit(`${d.title}: ${moving ? `moved ${plural(moving, "film")}` : starring ? `starred ${plural(starring, "film")}` : banning ? `banned ${plural(out.length, "film")}` : "noted"}.`, (H) => {
+        H.bans = [...H.bans, ...bans];
         H.meanings = { ...H.meanings, ...d.meanings };
         for (const [id, c] of Object.entries(d.cats || {})) if (!lib.cats.has(id)) putCat(H, id, c);
         for (const [id, c] of Object.entries(d.subs || {})) if (!lib.subs.has(id)) H.subs[id] = c;
         for (const [id, name] of Object.entries(d.names || {})) putName(H, id, name);
         for (const [x, [to, star]] of go) H.place[x] = spot(to, lib.names.get(x) || x, star);
+        takeOut(H, out);
         // folders to close, once nothing is left in them
         for (const id of d.drop || []) if (![...lib.place].some(([x, at]) => `${at}/`.startsWith(`${id}/`) && !go.has(x))) dropFolder(H, id);
       }),
-      moving ? "Yes, move them" : starring ? "Yes, star them" : "Yes"
+      moving ? "Yes, move them" : starring ? "Yes, star them" : banning ? "Yes, ban them" : "Yes"
     );
   }
 
@@ -7314,12 +7327,12 @@
   function removeFilms(films) {
     if (!films.length) return;
     const label = films.length === 1 ? `Removed ‘${titleOf(films[0][1])}’ from the store.` : `Removed ${fmt(films.length)} films from the store.`;
-    houseEdit(label, (H) => {
-      H.removed = { ...(H.removed || {}) };
-      const gone = new Set(films.map(([x]) => x));
-      for (const [slug, name] of films) { H.removed[slug] = name; delete H.place[slug]; }
-      H.held = H.held.filter(([x]) => !gone.has(x));
-    });
+    houseEdit(label, (H) => takeOut(H, films));
+  }
+  function takeOut(H, films) {
+    const gone = new Set(films.map(([x]) => x));
+    for (const [slug, name] of films) { H.removed[slug] = name; delete H.place[slug]; }
+    H.held = H.held.filter(([x]) => !gone.has(x));
   }
 
 
