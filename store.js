@@ -4378,15 +4378,14 @@
       toast("Your store is back.");
     }, "Yes, restore");
   }
-  /* A list of moves made outside the store: { title, cats, subs, names, drop,
+  /* A list of moves made outside the store: { title, genres, cats, subs, names, drop,
    * meanings, moves: [[to, from, [slug], star?]], ban: { slug: name }, bans:
    * [studio or director] }, all optional. A film moves only if it's still in
    * `from`: one you've starred, moved or picked up since stays where you put it.
    * With star, it's starred there (from and to the same: starred where it is).
    * One edit, so one Undo. */
   function loadMoves(d) {
-    const held = new Set(house().held.map(([x]) => x)), go = new Map(), was = (catalogue && catalogue.was) || {};
-    let stay = 0;
+    const held = new Set(house().held.map(([x]) => x)), go = new Map(), stay = new Set(), was = (catalogue && catalogue.was) || {};
     // (where a film was filed, not where its franchise shows it)
     const filed = (x) => lib.home((house().place[x] || [defaults.get(x)])[0]);
     for (const [to, from, slugs, star] of d.moves || []) for (const s of slugs) {
@@ -4394,19 +4393,21 @@
       if (!lib.place.has(x)) continue; // banned, or off Letterboxd
       // a starred film only moves if the file stars it where it's going
       if (at === from && !held.has(x) && (!isStar(x) || (star && to !== from))) go.set(x, [to, star, to !== from]);
-      else if (at !== to || (star && !isStar(x))) stay++;
+      else if (at !== to || (star && !isStar(x))) stay.add(x);
     }
-    const said = house().meanings, told = Object.entries(d.meanings || {}).filter(([k, v]) => said[k] !== v), fresh = Object.entries({ ...d.cats, ...d.subs }).filter(([id]) => !lib.cats.has(id) && !lib.subs.has(id)), named = Object.entries(d.names || {}).filter(([id, n]) => nameOf(id) !== n);
+    for (const x of go.keys()) stay.delete(x); // (a film can be listed under each place it might be in)
+    const said = house().meanings, told = Object.entries(d.meanings || {}).filter(([k, v]) => said[k] !== v), fresh = Object.entries({ ...d.genres, ...d.cats, ...d.subs }).filter(([id]) => !lib.genres.has(id) && !lib.cats.has(id) && !lib.subs.has(id)), named = Object.entries(d.names || {}).filter(([id, n]) => nameOf(id) !== n);
     const out = Object.entries(d.ban || {}).map(([s, n]) => [Object.hasOwn(was, s) ? was[s] : s, n]).filter(([x]) => lib.place.has(x)), bans = (d.bans || []).filter((n) => !house().bans.includes(n));
     if (!go.size && !told.length && !fresh.length && !named.length && !out.length && !bans.length) return toast(`${d.title}: nothing left to do.`);
     const moving = [...go.values()].filter((x) => x[2]).length, starring = go.size - moving;
     const list = (l) => (l.length > 1 ? `${l.slice(0, -1).join(", ")} and ${l[l.length - 1]}` : l.join("")), banning = (out.length || bans.length) && `ban ${list([out.length && plural(out.length, "film"), bans.length && `everything new from ${list(bans)}`].filter(Boolean))}`;
     const does = list([banning, moving && `move ${plural(moving, "film")}`, starring && `star ${plural(starring, "film")} where ${starring === 1 ? "it is" : "they are"}`, fresh.length && `add ${plural(fresh.length, "folder")}`, named.length && `rename ${plural(named.length, "folder")}`, told.length && `note what ${plural(told.length, "folder")} ${told.length === 1 ? "stands" : "stand"} for, for the scores`].filter(Boolean));
     ask(
-      `<b>${esc(d.title)}</b>: ${does}?` + (stay ? `<br><small>${fmt(stay)} you’ve starred, moved or picked up since will stay as they are.</small>` : ""),
+      `<b>${esc(d.title)}</b>: ${does}?` + (stay.size ? `<br><small>${fmt(stay.size)} you’ve starred, moved or picked up since will stay as they are.</small>` : ""),
       () => houseEdit(`${d.title}: ${moving ? `moved ${plural(moving, "film")}` : starring ? `starred ${plural(starring, "film")}` : banning ? `banned ${plural(out.length, "film")}` : "noted"}.`, (H) => {
         H.bans = [...H.bans, ...bans];
         H.meanings = { ...H.meanings, ...d.meanings };
+        for (const [id, g] of Object.entries(d.genres || {})) if (!lib.genres.has(id)) H.genres = { ...H.genres, [id]: g };
         for (const [id, c] of Object.entries(d.cats || {})) if (!lib.cats.has(id)) putCat(H, id, c);
         for (const [id, c] of Object.entries(d.subs || {})) if (!lib.subs.has(id)) H.subs[id] = c;
         for (const [id, name] of Object.entries(d.names || {})) putName(H, id, name);
@@ -4905,6 +4906,7 @@
     ["addiction", "Addiction", "addiction|drug addiction|alcoholism|alcoholic|heroin|drug abuse|recovery|rehab|drug addict|junkie|drug overdose|rehabilitation|gambling addiction|drug use|substance abuse|alcohol abuse"],
     // Faith & the uncanny
     ["religion", "Religion & Faith", "religion|faith|priest|nun|catholic|catholicism|church|catholic church|christian|islam|muslim|judaism|jewish|buddhism|hinduism|monk|spirituality|religious"],
+    ["supernatural", "Supernatural", ".*\\bsupernatural\\b.*|paranormal.*|.*\\bghosts?|ghost(?:busters?| (?:story|hunter|hunting|child|ship).*)|haunt(?:ed|ing)|haunted (?!by).*|poltergeist|apparition|(?:evil |vengeful |demonic |raging |fox |forest )?spirits?|(?:demonic|spirit) possession|exorcis[mt]|s[ée]ance|ouija.*|psychics?|psychic (?:power|vision|medium).*|.*\\bmedium|telekinesis|clairvoyan.*|extrasensory perception.*|precognition|premonition|future vision|vision of the future|out of body experience|astral projection|spiritualis[mt]|spiritism|afterlife|life after death|talking to the dead|purgatory|limbo|reincarnation|past li.*|soul (?:selling|transference)|(?:lost|trapped) souls?|(?:guardian |fallen )?angels?|angel of death|grim reaper|death personified|(?:deal|pact) with the devil"],
     ["afterlife", "Afterlife", "afterlife|heaven|hell|purgatory|limbo|reincarnation|life after death|grim reaper|cheating death|near-death experience|guardian angel|angel"],
     ["dreams", "Dreams & Surreal", "dream|dreams|surreal|surrealism|lucid dream|nightmare|hallucination|dream world|premonition|sleep paralysis"],
     ["magicrealism", "Magical Realism", "magic realism|magical realism|fabulism"],
@@ -5659,7 +5661,7 @@
     for (let a = 0; a < m; a++) P[a] = (pos(C[a]) + R.store * (X.films[f[a]] / X.N)) / (pos(n[0]) + R.store);
     let top = -Infinity;
     for (let q = 1; q < Q; q++) {
-      const p = up[q], deep = p ? 1 : 0, k = deep ? R.folder : R.genre, all = pos(n[q]), big = (all + 0.5) / (pos(n[p]) + 1), M = K.means[q];
+      const p = up[q], deep = p ? 1 : 0, k = deep ? R.folder : R.genre, all = pos(n[q]), big = (Math.max(all, deep ? 0 : R.young || 0) + 0.5) / (pos(n[p]) + 1), M = K.means[q];
       if (deep && S[p] < top - 14) { S[q] = -Infinity; continue; }
       E.fill(0);
       for (let a = 0; a < m; a++) {
