@@ -1111,7 +1111,7 @@ html.lbs-open {
   color: #fff;
 }
 
-/* What it's like: Letterboxd's mini-themes, the store's tags, where it's from */
+/* What it's like: its genres, Letterboxd's mini-themes, the store's tags, where it's from */
 .lbs-fchips {
   display: flex;
   flex-wrap: wrap;
@@ -1126,6 +1126,11 @@ html.lbs-open {
   font-size: 11.5px;
   line-height: 1.5;
 }
+.lbs-fchips .-genre {
+  background: #3d4d5c;
+  color: #fff;
+  font-weight: 700;
+}
 .lbs-fchips .-tag {
   background: #2a2540;
   color: #d4c9ff;
@@ -1134,7 +1139,7 @@ html.lbs-open {
   background: #1f2a24;
   color: #b9dcc4;
 }
-/* Similar on Letterboxd: their covers, each with the folder it's in */
+/* Similar on Letterboxd: each film's cover and name, and the folder it's in */
 .lbs-sim h4,
 .lbs-sort h4 {
   margin: 14px 0 6px;
@@ -1145,34 +1150,49 @@ html.lbs-open {
 }
 .lbs-sim > div {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 6px 10px;
 }
 .lbs-sim-film {
   all: unset;
   display: flex;
-  flex-direction: column;
-  gap: 3px;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
   cursor: pointer;
 }
 .lbs-sim-film img {
-  width: 100%;
-  aspect-ratio: 2 / 3;
+  flex: none;
+  width: 32px;
+  height: 48px;
   border-radius: 3px;
   object-fit: cover;
   background: #2c3440;
 }
-.lbs-sim-film small {
+.lbs-sim-film span {
+  min-width: 0;
+}
+.lbs-sim-film b {
+  display: -webkit-box;
   overflow: hidden;
+  color: #def;
+  font-size: 12px;
+  line-height: 1.2;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.lbs-sim-film small {
+  display: block;
+  overflow: hidden;
+  margin-top: 2px;
   color: #8ab;
   font-size: 10.5px;
   line-height: 1.25;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.lbs-sim-film:hover small {
-  color: #fff;
+.lbs-sim-film:hover b {
+  color: #40bcf4;
 }
 /* Where it goes: the folders that fit it best, any folder by name, the next film */
 .lbs-sort {
@@ -1723,8 +1743,11 @@ html.lbs-open {
   width: 92px;
   cursor: grab;
 }
-.lbs-fr-list li.-before {
-  box-shadow: -4px 0 0 #40bcf4;
+.lbs-fr-list li.-dropbefore {
+  box-shadow: -6px 0 0 -2px #40bcf4;
+}
+.lbs-fr-list li.-dropafter {
+  box-shadow: 6px 0 0 -2px #40bcf4;
 }
 .lbs-fr-list img {
   display: block;
@@ -1893,7 +1916,6 @@ html.lbs-open {
   padding-right: min(460px, 62%);
 }
 
-.lbs-pocket.-over,
 .lbs-pocket-tab.-over {
   box-shadow: inset 0 0 0 2px #40bcf4;
 }
@@ -1947,6 +1969,11 @@ html.lbs-open {
   pointer-events: none;
   filter: drop-shadow(0 18px 24px rgba(0, 0, 0, 0.55));
   transform: rotate(-4deg);
+  transform-origin: 40px 60px;
+  transition: transform 0.12s ease-out;
+}
+.lbs-box-ghost.-in { /* over the boxes it shrinks, to show what's under it */
+  transform: translate(-16px, -48px) rotate(-3deg) scale(0.34);
 }
 .lbs-box-ghost .lbs-box3d {
   transform: rotateY(16deg) rotateX(-4deg);
@@ -2121,8 +2148,11 @@ html.lbs-open {
   color: #fff;
 }
 /* ---- Inventory: a screen-wide drawer, rows of covers, two buttons under each ---- */
+.lbs-root {
+  --pocket-h: clamp(290px, 40vh, 340px);
+}
 .lbs-pocket {
-  height: min(40vh, 340px);
+  height: var(--pocket-h);
 }
 .lbs-pocket-list {
   flex-wrap: wrap;
@@ -3410,7 +3440,8 @@ html.lbs-open {
   width: 100%;
   box-sizing: border-box;
 }
-.lbs-folder[data-lfold] { cursor: grab; }
+.lbs-folder:is([data-lfold], .-fr),
+.lbs-fbox { cursor: grab; }
 .lbs-lib-row.lbs-folder.-dim { opacity: 0.38; }
 .lbs-ghost svg { width: 14px; height: 14px; vertical-align: -2px; }
 
@@ -3596,7 +3627,6 @@ html.lbs-open {
 
 /* Library: drop into a list — the column lights up and a line shows where */
 .lbs-lib-col.-dropcol { box-shadow: inset 0 0 0 2px rgba(64, 188, 244, 0.55); border-radius: 6px; }
-.lbs-lib-col.-dropempty ul { box-shadow: inset 0 0 0 2px dashed #40bcf4; }
 .lbs-lib-row { position: relative; }
 .lbs-lib-row.-dropbefore::before,
 .lbs-lib-row.-dropafter::after {
@@ -3634,3 +3664,110 @@ html.lbs-open {
 /* a folder just renamed: a moment's highlight where it now sorts */
 .lbs-lib-row.lbs-folder.-flash { animation: lbs-flash 1.1s ease-out; }
 @keyframes lbs-flash { from { background: #2f5d3a; } to { background: transparent; } }
+
+/* ================= Carrying something: the drawer as boxes to drop it in ================= */
+.lbs-carrying .lbs-library { /* (once the drawer has slid up over it) */
+  bottom: calc(var(--deskbar, 40px) + var(--pocket-h));
+  transition: bottom 0s 0.16s;
+}
+.lbs-carrying :is(.lbs-lib-foot, .lbs-toast) { display: none; }
+.lbs-carrying * { cursor: grabbing !important; }
+.lbs-pocket.-bins {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / auto minmax(0, 1fr);
+  padding: 9px 10px 8px;
+}
+.lbs-bins-top {
+  grid-column: 1 / -1;
+  margin: 0 5px 4px;
+  overflow: hidden;
+  color: #789;
+  font: 12px Arial, sans-serif;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lbs-bins-top b { margin-right: 8px; color: #fff; font-size: 13px; }
+.lbs-bins-side {
+  display: flex;
+  flex-direction: column;
+  width: clamp(120px, 12vw, 176px);
+}
+.lbs-bins-side:empty { display: none; }
+.lbs-bins-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--across, 8), minmax(0, 260px));
+  grid-auto-rows: minmax(0, 130px);
+  align-content: start;
+}
+/* A box, like a shop's returns bin: a slot along the top, its name on the front.
+   (The padding between boxes belongs to them, so there are no dead spots.) */
+.lbs-bin {
+  min-width: 0;
+  min-height: 0;
+  padding: 4px;
+  box-sizing: border-box;
+}
+.lbs-bin > span {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 100%;
+  padding: 13px 7px 5px;
+  overflow: hidden;
+  border-radius: 6px;
+  box-sizing: border-box;
+  background: linear-gradient(#303b46, #252e37);
+  box-shadow: inset 0 0 0 1px #3d4a57, 0 2px 0 #0b0e11;
+  color: #e4eef6;
+  font: 700 var(--fs, 13px) / 1.14 Arial, sans-serif;
+  text-align: center;
+  overflow-wrap: anywhere;
+  transition: transform 0.08s, background 0.08s;
+}
+.lbs-bin > span::before { /* the slot, which fills while you hold */
+  content: "";
+  position: absolute;
+  top: 5px;
+  left: 14%;
+  right: 14%;
+  height: 5px;
+  border-radius: 3px;
+  background: linear-gradient(#40bcf4, #40bcf4) 0 0 / 0% 100% no-repeat #0b0f13;
+  box-shadow: inset 0 1px 2px #000;
+}
+.lbs-bin.-more > span::after { /* there's more inside */
+  content: "›";
+  position: absolute;
+  right: 6px;
+  bottom: 2px;
+  color: #7d90a2;
+  font: 700 15px/1 Arial, sans-serif;
+}
+.lbs-root .lbs-bin.-over { background: none !important; box-shadow: none !important; }
+.lbs-bin.-over > span {
+  background: #1b5f85;
+  box-shadow: inset 0 0 0 2px #40bcf4, 0 6px 16px rgba(0, 0, 0, 0.5);
+  color: #fff;
+  transform: translateY(-2px);
+}
+.lbs-bin.-hold > span::before { background-size: 100% 100%; transition: background-size var(--hold, 0.45s) linear; }
+.lbs-bin.-blink > span { animation: lbs-blink 0.12s steps(1) 2; }
+@keyframes lbs-blink { 0% { background: #40bcf4; color: #0b1014; } 50% { background: #1b5f85; color: #fff; } }
+/* On the left: the inventory; or, inside a folder, the way back and the folder itself */
+.lbs-bins-side svg { flex: none; width: 40px; height: 40px; }
+.lbs-bins-side small { font-size: 11px; font-weight: 400; opacity: 0.85; }
+.lbs-bin.-inv { flex: 1; --fs: 16px; }
+.lbs-bin.-inv svg { color: #f0e6cf; }
+.lbs-bin.-back { flex: 2; --fs: 14px; }
+.lbs-bin.-back > span { padding-top: 5px; background: #e23b2e; box-shadow: inset 0 0 0 2px #f0e6cf, 0 2px 0 #0b0e11; color: #fff4dc; }
+.lbs-bin.-back > span::before { display: none; }
+.lbs-bin.-back svg { width: 64px; height: 64px; margin: -8px 0 -6px; }
+.lbs-bin.-back b { font: 900 30px/1 Impact, "Arial Narrow Bold", "Arial Black", sans-serif; letter-spacing: 0.03em; text-transform: uppercase; }
+.lbs-bin.-back.-hold > span { background: #ff5a4a; transform: translateY(-2px); }
+.lbs-bin.-back.-blink > span { animation-name: lbs-blink-back; }
+@keyframes lbs-blink-back { 0% { background: #f0e6cf; color: #e23b2e; } 50% { background: #e23b2e; color: #fff4dc; } }
+.lbs-bin.-here { flex: 1; --fs: 14px; }
+.lbs-bin.-here > span { box-shadow: inset 0 0 0 2px #f0e6cf, 0 2px 0 #0b0e11; color: #f0e6cf; }

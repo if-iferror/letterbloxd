@@ -501,10 +501,14 @@
   let mergedNote = "";
   // Films kept out of the store: the ones you've removed, those off Letterboxd,
   // and a banned studio's (as the catalogue credits them), bar any you've filed.
+  let banned = {}; // (their films: looked up once per catalogue and list of bans)
   function keptOut(H = house()) {
-    const C = catalogue || {}, out = new Set([...Object.keys(H.removed || {}), ...(C.gone || [])]), ks = new Set();
-    for (const name of H.bans || []) { const k = (C.co || []).indexOf(name); if (k >= 0) ks.add(k); }
-    if (ks.size) C.films.forEach(([x], i) => { if (!H.place[x] && C.fco[i] && C.fco[i].some((k) => ks.has(k))) out.add(x); });
+    const C = catalogue || {}, out = new Set([...Object.keys(H.removed || {}), ...(C.gone || [])]), key = (H.bans || []).join("\n");
+    if (banned.C !== C || banned.key !== key) {
+      const ks = new Set((H.bans || []).map((name) => (C.co || []).indexOf(name)));
+      banned = { C, key, films: key && C.fco ? C.films.filter((f, i) => C.fco[i] && C.fco[i].some((k) => ks.has(k))).map(([x]) => x) : [] };
+    }
+    for (const x of banned.films) if (!H.place[x]) out.add(x);
     return out;
   }
   // The house plan with every field present. An edited plan already has them
@@ -1012,38 +1016,13 @@
       // No native drag and drop anywhere in the store. A native drag on
       // macOS can get stuck (when the thing being dragged is redrawn mid-drag)
       // and leave the whole computer ignoring clicks. Every drag here is our
-      // own, done with the mouse (see mouseDndDown below).
+      // own, done with the mouse (see "carrying things" below).
       root.addEventListener("dragstart", (e) => e.preventDefault(), true);
-      root.addEventListener("mousedown", mouseDndDown);
       root.addEventListener("contextmenu", onContextMenu);
       root.addEventListener("mousedown", (e) => {
         maybeCollapsePocket(e);
-        if (e.button !== 0) return;
-        const pc = edit.on && e.target.closest(".lbs-tray .lbs-piece");
-        if (pc) { e.preventDefault(); return grabDown({ kind: "piece", cid: pc.dataset.cid, from: "tray" }, e); }
-        const lr = e.target.closest(".lbs-lv-row");
-        if (lr && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
-          const r = lv.rows[+lr.dataset.n];
-          if (!r || e.target.closest("button")) return;
-          const xs = rowSlugs(r);
-          const inSel = xs.every((x) => lv.sel.has(x));
-          const films = inSel && lv.sel.size > 1 ? lvFilms() : xs.map((x) => [x, lib.names.get(x) || x]);
-          return grabDown({ kind: "dvd", slug: films[0][0], name: films[0][1], films: films.length > 1 ? films : null, from: "lib" }, e);
-        }
-        const lfold = e.target.closest(".lbs-library .lbs-folder[data-lfold]");
-        if (lfold && !e.target.closest("button, input")) {
-          e.preventDefault();
-          const id = lfold.dataset.id, ids = libUI.fsel.has(id) && libUI.fsel.size > 1 ? [...libUI.fsel] : [id];
-          return grabDown({ kind: "folder", id, ids }, e);
-        }
-        const lfilm = !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && e.target.closest(".lbs-library .lbs-lib-film");
-        if (lfilm && !e.target.closest("button") && libUI.msel.has(lfilm.dataset.slug) && libUI.msel.size > 1) {
-          e.preventDefault();
-          const films = [...libUI.msel];
-          return grabDown({ kind: "dvd", slug: films[0][0], name: films[0][1], films, from: "lib" }, e);
-        }
-        const dv = e.target.closest(".lbs-tray .lbs-dvd, .lbs-pk, .lbs-lib-film");
-        if (dv && !e.target.closest("button")) { e.preventDefault(); grabDown({ kind: "dvd", slug: dv.dataset.slug, name: dv.dataset.name, from: dv.classList.contains("lbs-lib-film") ? "lib" : dv.classList.contains("lbs-sp-chip") ? "card" : "tray" }, e); }
+        const g = e.button === 0 && liftOf(e);
+        if (g) grabDown(g, e);
       });
       root.addEventListener("dblclick", (e) => {
         const fro = e.target.closest(".lbs-lv-row.-fr");
@@ -1164,7 +1143,7 @@
       `<aside class="lbs-library" aria-label="Library" hidden></aside>` +
       `<div class="lbs-ask" hidden></div>` +
       `<div class="lbs-deskbar">` +
-      `<button type="button" class="lbs-pocket-tab" data-act="pocket">${ICON_UP}<span>Inventory</span><em></em></button>` +
+      `<button type="button" class="lbs-pocket-tab" data-act="pocket" data-drop="@inv">${ICON_UP}<span>Inventory</span><em></em></button>` +
       `</div>` +
       `<div class="lbs-toast" role="status" hidden></div>`
     );
@@ -3156,7 +3135,7 @@
       // once into a small picture per bay and reuse it while nothing changes.
       const zd = z * dpr;
       const cacheS = !near && zd <= 0.2 ? (zd <= 0.07 ? 0.07 : 0.2) : 0;
-      const sig = `${paintVer}|${blk ? blk.size : 0}|${wall.lifted || ""}`;
+      const up = wall.lifted, sig = `${paintVer}|${blk ? blk.size : 0}|${up ? [...up].join() : ""}`;
       for (const b of inView) {
         if (cacheS) {
           const key = `${b}:${cacheS}`;
@@ -3171,7 +3150,7 @@
             for (let s = 0; s < WU.shelves; s++) {
               for (const i of L.chunks.get(`${b}:${s}`) || []) {
                 const f = L.films[i];
-                if (f.slug === wall.lifted || (blk && blk.has(f.slug))) continue;
+                if ((up && up.has(f.slug)) || (blk && blk.has(f.slug))) continue;
                 if (f.lean) { g.save(); g.translate(f.x, f.y); g.rotate(-f.lean); g.translate(-f.x, -f.y); }
                 const top = f.y - f.h, body = secColor(L.secs[f.sec], f);
                 if (isCan(f.year)) { g.fillStyle = "#8f979f"; g.fillRect(f.x, top, f.w, f.h); g.fillStyle = body; g.fillRect(f.x + 2, top + PAPER_IN, f.w - 4, f.h - 2 * PAPER_IN); }
@@ -3192,7 +3171,7 @@
           if (!list) continue;
           for (const i of list) {
             const f = L.films[i];
-            if (f.x + f.w < x0 || f.x - f.h > x1 || f.slug === wall.lifted || (blk && blk.has(f.slug))) continue;
+            if (f.x + f.w < x0 || f.x - f.h > x1 || (up && up.has(f.slug)) || (blk && blk.has(f.slug))) continue;
             if (f.lean) { ctx.save(); ctx.translate(f.x, f.y); ctx.rotate(-f.lean); ctx.translate(-f.x, -f.y); }
             try {
             const top = f.y - f.h;
@@ -3745,6 +3724,9 @@
     return null;
   }
 
+  // The franchise sticker on the back wall at a spot.
+  const stickerAt = (p) => (wall.lay.stickers || []).find((q) => lib.frs[q.id] && p.x >= q.x0 - 2 && p.x <= q.x1 + 2 && p.y <= q.y && p.y >= q.y - (WU.shelfH - WU.lip));
+
   function sectionAtCenter() {
     const L = wall.lay, c = wall.canvas;
     if (!L || !c) return null;
@@ -3839,16 +3821,17 @@
         const p = toWall(e.offsetX, e.offsetY);
         const { b, s: sh } = bayAt(p);
         const run = wall.lay.runs.find((r) => r.bay === b && r.shelf === sh && p.x >= r.x0 - 4 && p.x <= r.x1 + 4);
-        if (run) { e.preventDefault(); wall.grabAt = p.x - run.x0; return grabDown({ kind: "piece", ref: run.ref, from: "wall" }, e); }
+        if (run) { wall.grabAt = p.x - run.x0; return grabDown({ kind: "piece", ref: run.ref, from: "wall" }, e); }
       }
       const i = filmAt(e.offsetX, e.offsetY);
       if (e.button === 0 && i != null) {
-        // Pick the box up (our own drag, not the browser's, which drags the whole picture).
         const f = wall.lay.films[i];
-        e.preventDefault();
-        return grabDown({ kind: "dvd", slug: f.slug, name: f.name, from: "wall" }, e);
+        return grabDown({ kind: "films", films: [[f.slug, f.name]], from: "wall" }, e);
       }
       if (i != null) return;
+      // a franchise, by its sticker
+      const st = e.button === 0 && wall.cam.z >= NEAR && stickerAt(toWall(e.offsetX, e.offsetY));
+      if (st) return grabDown({ kind: "films", films: withNames(slugsOf(`fr:${st.id}`)), from: "wall" }, e);
       pan = { x: e.clientX, y: e.clientY, moved: 0 };
     });
     window.addEventListener("mousemove", (e) => {
@@ -3885,9 +3868,9 @@
       }
     }, off);
     c.addEventListener("mousemove", (e) => {
-      if (pan) return;
+      if (pan || (grab && grab.live)) return;
       const i = filmAt(e.offsetX, e.offsetY);
-      c.style.cursor = i != null ? "grab" : inPile(toWall(e.offsetX, e.offsetY)) ? "pointer" : wall.cam.z < NEAR ? "zoom-in" : "default";
+      c.style.cursor = i != null || (wall.cam.z >= NEAR && stickerAt(toWall(e.offsetX, e.offsetY))) ? "grab" : inPile(toWall(e.offsetX, e.offsetY)) ? "pointer" : wall.cam.z < NEAR ? "zoom-in" : "default";
       if (i !== wall.hover) { wall.hover = i; drawSoon(); }
       showTip(i, e.offsetX, e.offsetY);
     });
@@ -3901,7 +3884,7 @@
       openFilmMenu(f.slug, f.name, e.clientX, e.clientY);
     });
     c.addEventListener("click", (e) => {
-      if (wall.dragged) { wall.dragged = false; return; }
+      if (justDragged) return;
       if (edit.on) return;
       const i = filmAt(e.offsetX, e.offsetY);
       if (i != null) {
@@ -3912,9 +3895,8 @@
       // The pile of uncategorized films: open them in the Library.
       if (inPile(toWall(e.offsetX, e.offsetY))) return openUncategorized();
       // A franchise sticker on the back wall: edit its colour and title art.
-      const p = toWall(e.offsetX, e.offsetY);
-      const st = (wall.lay.stickers || []).find((q) => p.x >= q.x0 - 2 && p.x <= q.x1 + 2 && p.y <= q.y && p.y >= q.y - (WU.shelfH - WU.lip));
-      if (st && st.id) { const fr = allFranchises()[st.id]; if (fr) { openFranchise(fr.films[0][0], fr.films[0][1]); ui.fr.sticker = true; renderFranchise(); } }
+      const st = stickerAt(toWall(e.offsetX, e.offsetY));
+      if (st) openFranchiseById(st.id);
     });
     c.tabIndex = 0;
     c.addEventListener("keydown", (e) => {
@@ -4111,7 +4093,7 @@
     if (!ul) return;
     const row = ul.querySelector(`.lbs-lib-film[data-slug="${CSS.escape(s)}"]`), wrap = ul.querySelector(".lbs-lib-vwrap");
     if (row) return row.scrollIntoView({ block: "nearest" });
-    const k = wrap && libUI.vcols[wrap.dataset.side] ? libUI.vcols[wrap.dataset.side].slugs.indexOf(s) : -1;
+    const keys = (wrap && libUI.keys[wrap.dataset.side]) || [], k = Math.max(keys.indexOf(s), keys.indexOf(unitKey(s)));
     if (k >= 0) ul.scrollTop = wrap.getBoundingClientRect().top - ul.getBoundingClientRect().top + ul.scrollTop + k * LIB_VROW - ul.clientHeight / 3;
   }
   // File the film you're looking at, then go on to the next one in its list.
@@ -4166,7 +4148,7 @@
   function setStars(slugs, on) {
     const xs = slugs.filter((x) => (lib.place.get(x) || UNCAT_SUB) !== UNCAT_SUB && isStar(x) !== on);
     if (!xs.length) return;
-    const what = xs.length === 1 ? `‘${titleOf(lib.names.get(xs[0]) || xs[0])}’` : `${fmt(xs.length)} films`;
+    const what = callThem(withNames(xs));
     houseEdit(on ? `★ ${what}: definitely ${shortPath(lib.place.get(xs[0]))}${new Set(xs.map((x) => lib.place.get(x))).size > 1 ? " (each in its own folder)" : ""}.` : `Unstarred ${what}.`, (H) => { for (const x of xs) H.place[x] = spot(lib.place.get(x), lib.names.get(x) || x, on); });
   }
   // Where it is, and the folders that fit it best besides, with scores and why.
@@ -4184,19 +4166,20 @@
       `</div>`
     );
   }
-  // What it's like: Letterboxd's themes, the store's tags, where it's from,
-  // and the films Letterboxd calls similar, each with the folder it's in.
+  // What it's like: its genres, Letterboxd's mini-themes, the store's tags, where
+  // it's from, and the films Letterboxd calls similar, each with the folder it's in.
   function bearingsHTML(slug, det) {
     const F = buildFacts(), i = F && F.idx.get(slug);
     const names = (g) => (i != null && g && g.per[i] ? g.per[i].map((n) => g.names[n]) : []);
-    const chips = [...(det.minis || []).map((t) => ["", t]), ...names(F && F.tags).slice(0, 6).map((t) => ["-tag", t]), ...names(F && F.origin).slice(0, 2).map((t) => ["-where", t])];
+    const genres = i != null ? GENRES.filter((_, b) => F.genre[i] & (1 << b)).map(([, n]) => n) : det.genres || [];
+    const chips = [...genres.map((t) => ["-genre", t]), ...(det.minis || []).map((t) => ["", t]), ...names(F && F.tags).slice(0, 6).map((t) => ["-tag", t]), ...names(F && F.origin).slice(0, 2).map((t) => ["-where", t])];
     const sim = (det.similar || []).slice(0, 6);
     return (
       (chips.length ? `<p class="lbs-fchips">${chips.map(([c, t]) => `<span class="${c}">${esc(t)}</span>`).join("")}</p>` : "") +
       (sim.length
         ? `<div class="lbs-sim"><h4>Similar on Letterboxd</h4><div>${sim.map(([s, n]) => {
-            const at = lib.place.get(s), p = at ? pathOf(at) : null;
-            return `<button type="button" class="lbs-sim-film" data-act="f-similar" data-slug="${esc(s)}" data-name="${esc(n)}" title="${esc(n)} · ${p ? esc(p.join(" › ")) : "not in the store"}"><img data-poster="${esc(s)}" alt=""><small>${p ? esc(shortPath(at).split(" › ").pop()) : "–"}</small></button>`;
+            const p = lib.place.has(s) ? cleanPath(lib.place.get(s)) : ["Not in the store"];
+            return `<button type="button" class="lbs-sim-film" data-act="f-similar" data-slug="${esc(s)}" data-name="${esc(n)}" title="${esc(n)} · ${esc(p.join(" › "))}"><img data-poster="${esc(s)}" alt=""><span><b>${esc(titleOf(n))}</b><small>${esc([...new Set([p[0], p[p.length - 1]])].join(" › "))}</small></span></button>`;
           }).join("")}</div></div>`
         : "")
     );
@@ -4265,7 +4248,7 @@
       `<div class="lbs-fwrap" role="dialog" aria-label="${esc(titleOf(name))}">` +
       `<button type="button" class="lbs-fclose" data-act="f-close" aria-label="Close">${ICON_CLOSE}</button>` +
       (ui.film.back ? `<button type="button" class="lbs-fback" data-act="f-back">‹ ${esc(titleOf(ui.film.back.name))}</button>` : "") +
-      `<div class="lbs-fbox">${boxHTML(slug, name, true)}</div>` +
+      `<div class="lbs-fbox" data-slug="${esc(slug)}" data-name="${esc(name)}">${boxHTML(slug, name, true)}</div>` +
       `<div class="lbs-finfo">` +
       `<h2>${esc(titleOf(name))} <span>${y || ""}</span></h2>` +
       (det.original && det.original.toLowerCase() !== titleOf(name).toLowerCase() ? `<p class="lbs-forig" lang="${esc(det.originalLang || "")}">${esc(det.original)}</p>` : "") +
@@ -4377,8 +4360,9 @@
     }
   }
 
-  // Inventory (browsing): a drawer that slides up from the tab at the bottom.
-  // Each film: drag its cover anywhere (a shelf, a folder), or Put Back / Details.
+  // The drawer at the bottom: your inventory, opened from its tab (each film: drag
+  // its cover anywhere, or Put Back / Details); or, while you carry something, the
+  // boxes it can go in (see renderBins).
   function renderPocket() {
     const pk = root && $(".lbs-pocket", root);
     const tab = root && $(".lbs-pocket-tab", root);
@@ -4386,15 +4370,17 @@
     const held = heldList();
     tab.querySelector("em").textContent = held.length ? fmt(held.length) : "";
     tab.classList.toggle("-open", ui.pocket);
-    pk.hidden = !ui.pocket || edit.on;
+    pk.hidden = !bins.on && (!ui.pocket || edit.on);
+    pk.classList.toggle("-bins", !!bins.on);
     if (pk.hidden) return;
+    if (bins.on) return renderBins(pk);
     const b = (act, label, slug, name, cls = "") => `<button type="button" class="${cls}" data-act="${act}" data-slug="${esc(slug)}" data-name="${esc(name)}">${label}</button>`;
     pk.innerHTML =
-      `<div class="lbs-pocket-top"><b>Inventory</b><span>${held.length ? "Drag a cover onto any shelf to put it there." : "Drag films off the shelves to carry them around. It doesn't change the store."}</span>` +
+      `<div class="lbs-pocket-top"><b>Inventory</b><span>${held.length ? "Pick up a cover to put it in a folder, or on a shelf." : "Drag films here to carry them around. It doesn't change the store."}</span>` +
       `<button type="button" data-act="pocket">Close</button></div>` +
-      `<div class="lbs-pocket-list lbs-tray-drop">` +
+      `<div class="lbs-pocket-list">` +
       held.map(([slug, name]) =>
-        `<div class="lbs-pk" data-slug="${esc(slug)}" data-name="${esc(name)}" title="Drag onto a shelf">` +
+        `<div class="lbs-pk" data-slug="${esc(slug)}" data-name="${esc(name)}" title="Pick it up to put it somewhere">` +
         `<img data-poster="${esc(slug)}" alt="" draggable="false"><b>${esc(titleOf(name))}</b>` +
         `<div class="lbs-pk-acts">${b("f-return", "Put Back", slug, name, "-back")}${b("f-open", "Details", slug, name)}</div>` +
         `</div>`).join("") +
@@ -4403,8 +4389,8 @@
   }
   // Click anywhere else and the inventory tucks itself away (unless you'd rather it didn't).
   function maybeCollapsePocket(e) {
-    if (!ui.pocket || mine.autoCollapse === false || (grab && grab.live)) return;
-    if (e.target.closest && e.target.closest(".lbs-pocket, .lbs-pocket-tab, .lbs-ask, .lbs-filmview, .lbs-library")) return;
+    if (!ui.pocket || mine.autoCollapse === false) return;
+    if (e.target.closest(".lbs-pocket, .lbs-pocket-tab, .lbs-ask, .lbs-filmview, .lbs-library")) return;
     ui.pocket = false;
     renderPocket();
   }
@@ -4675,14 +4661,14 @@
       }
     }
     // A folder's row. A franchise is one too ("fr:" id): its films sit inside
-    // it in order; it can be renamed, but not deleted or dragged.
+    // it in order, and picking or dragging it is picking or dragging them.
     const folderRow = (id, side) => {
       const fr = String(id).startsWith("fr:") && lib.frs[id.slice(3)];
       if (libUI.renaming === id) return `<li class="lbs-lib-new"><input type="text" class="lbs-lib-rename" data-id="${esc(id)}" maxlength="${fr ? 60 : 40}" value="${esc(nameOf(id))}"></li>`;
       const n = fr ? fr.films.length : fcount ? fcount.get(id) || 0 : lib.count.get(id) || 0;
       const name = esc(nameOf(id));
-      return `<li class="lbs-lib-row lbs-folder${fr ? " -fr" : ""}${path.includes(id) ? " -on" : ""}${fsel.has(id) ? " -msel" : ""}${!fr && fcount && !n ? " -dim" : ""}" data-act="lib-open" data-side="${side}" data-id="${esc(id)}"` +
-      (fr ? ` title="Franchise"` : ` data-drop="${esc(id)}"${canEdit(id) || (toHouse() && lib.genres.has(id)) ? ' data-lfold="1"' : ""}`) + `>` +
+      return `<li class="lbs-lib-row lbs-folder${fr ? " -fr" : ""}${path.includes(id) ? " -on" : ""}${(fr ? msel.size && slugsOf(id).every((x) => msel.has(x)) : fsel.has(id)) ? " -msel" : ""}${!fr && fcount && !n ? " -dim" : ""}" data-act="lib-open" data-side="${side}" data-id="${esc(id)}"` +
+      (fr ? ` title="Franchise: drag it to move all its films"` : ` data-drop="${esc(id)}"${canEdit(id) || (toHouse() && lib.genres.has(id)) ? ' data-lfold="1"' : ""}`) + `>` +
       `${ICON_FOLDER}<span>${name}</span>` +
       (fr ? marksHTML(id) : selPath.includes(id) ? `<em>here</em>` : "") +
       `<small>${!fr && fcount ? `${fmt(n)} / ${fmt(lib.count.get(id) || 0)}` : fmt(n)}</small>` +
@@ -4696,26 +4682,16 @@
       (held.has(slug) ? `<em class="-inv">In inventory</em>` : "") + marksHTML(slug) + `</li>`;
     // Films (and franchise folders) in a column. A long list is drawn only
     // where you're looking (Uncategorized holds tens of thousands).
-    libUI.vcols = {};
+    libUI.vcols = {}; // the rows of a long one
+    libUI.keys = {}; // and of any, in order: film slugs, and "fr:" ids
     const filmItems = (id, films, side) => {
       if (allow) films = films.filter((f) => allow.has(f[0]));
-      let items, slugs;
-      if (String(id).startsWith("fr:")) { items = films.map((f) => () => filmRow(f)); slugs = films.map((f) => f[0]); }
-      else {
-        const seen = new Set();
-        items = []; slugs = [];
-        for (const f of films) {
-          const fid = lib.frOf.get(f[0]);
-          if (!fid) { items.push(() => filmRow(f)); slugs.push(f[0]); continue; }
-          if (seen.has(fid)) continue;
-          seen.add(fid);
-          items.push(() => folderRow(`fr:${fid}`, side)); slugs.push(f[0]);
-        }
-      }
+      const inFr = String(id).startsWith("fr:"), keys = [...new Set(films.map((f) => (inFr ? f[0] : unitKey(f[0]))))], byslug = new Map(films.map((f) => [f[0], f]));
+      libUI.keys[side] = keys;
+      const items = keys.map((k) => () => (byslug.has(k) ? filmRow(byslug.get(k)) : folderRow(k, side)));
       if (libUI.picking) return ""; // choosing a destination: folders only
       if (items.length <= LIB_VMAX) return items.map((x) => x()).join("");
       libUI.vcols[side] = items;
-      items.slugs = slugs;
       return `<li class="lbs-lib-vwrap" data-side="${side}" style="height:${items.length * LIB_VROW}px"></li>`;
     };
     const column = (id, side) => {
@@ -5811,6 +5787,13 @@
     }
     return { S, n };
   }
+  const withNames = (slugs) => slugs.map((x) => [x, lib.names.get(x) || x]);
+  // What to call these films: the one's title, a franchise's name, or how many.
+  function callThem(films) {
+    if (films.length === 1) return `‘${titleOf(films[0][1])}’`;
+    const fr = frFor(films[0][0]);
+    return fr && films.every(([x]) => lib.frOf.get(x) === fr.id) && films.length === slugsOf(`fr:${fr.id}`).length ? `${fr.name} (${films.length} films)` : `${fmt(films.length)} films`;
+  }
   // The films a key stands for: a film's slug, or "fr:" and a franchise's id.
   const slugsOf = (key) => (key.startsWith("fr:") ? (lib.frs[key.slice(3)] || { films: [] }).films.map(([x]) => x).filter((x) => lib.place.has(x)) : [key]);
   // Every folder's share of a film, best first: [[folder, 0–1]] (a franchise: its films' average).
@@ -6287,7 +6270,7 @@
   }
   const rowSlugs = (r) => (r.fr ? r.members : [r.slug]);
   const rowSel = (r) => { const xs = rowSlugs(r); const n = xs.filter((x) => lv.sel.has(x)).length; return n === 0 ? 0 : n === xs.length ? 2 : 1; };
-  const lvFilms = () => [...lv.sel].filter((x) => lib.place.has(x)).map((x) => [x, lib.names.get(x) || x]);
+  const lvFilms = () => withNames([...lv.sel].filter((x) => lib.place.has(x)));
   function lvFoot(box) {
     const foot = $(".lbs-lib-foot", box);
     const n = lv.sel.size, sel = libUI.sel, shown = n === 1 && !lv.selecting && sel && ui.film && ui.film.slug === sel[0];
@@ -6429,7 +6412,7 @@
       `<ol class="lbs-fr-list">` +
       fr.films.map(([s, n], i) => {
         const sec = filmSection(s), home = filmSection(fr.films[0][0]);
-        return `<li data-dnd="fr" data-i="${i}"${i && sec && sec !== home ? ' class="-other"' : ""}><img data-poster="${esc(s)}" alt="" draggable="false"><b>${i + 1}</b>${yearOf(n) ? `<i>${yearOf(n)}</i>` : ""}<span>${esc(titleOf(n))}<small>${sec ? esc(nameOf(sec)) : ""}${i && sec && sec !== home ? ` · moves to ${esc(nameOf(home))}` : ""}</small></span><button type="button" data-act="fr-drop" data-i="${i}" aria-label="Remove">${ICON_CLOSE}</button></li>`;
+        return `<li data-i="${i}"${i && sec && sec !== home ? ' class="-other"' : ""}><img data-poster="${esc(s)}" alt="" draggable="false"><b>${i + 1}</b>${yearOf(n) ? `<i>${yearOf(n)}</i>` : ""}<span>${esc(titleOf(n))}<small>${sec ? esc(nameOf(sec)) : ""}${i && sec && sec !== home ? ` · moves to ${esc(nameOf(home))}` : ""}</small></span><button type="button" data-act="fr-drop" data-i="${i}" aria-label="Remove">${ICON_CLOSE}</button></li>`;
       }).join("") +
       `</ol>` +
       `<label class="lbs-fr-find">${ICON_SEARCH}<input type="search" class="lbs-fr-q" placeholder="Add a film from anywhere in the store…" autocomplete="off"></label><ul class="lbs-fr-results" hidden></ul>` +
@@ -6589,7 +6572,7 @@
     const box = $(".lbs-ask", root);
     const inSet = new Set(films.map(([x]) => x));
     const extra = [];
-    for (const fr of partial.values()) for (const f of fr.films) if (!inSet.has(f[0]) && !extra.some(([x]) => x === f[0])) extra.push(f);
+    for (const fr of partial.values()) for (const f of fr.films) if (lib.place.has(f[0]) && !inSet.has(f[0]) && !extra.some(([x]) => x === f[0])) extra.push(f);
     const frs = [...partial.values()];
     const mine1 = films.filter(([x]) => lib.frOf.get(x));
     const one = films.length === 1 && frs.length === 1;
@@ -6612,15 +6595,11 @@
     for (const [fid, fr] of Object.entries(allFranchises())) if (fr.films.some(([x]) => out.has(x))) putFranchise(fid, { ...fr, films: fr.films.filter(([x]) => !out.has(x)) });
   }
 
-  // A film from your inventory dropped on the wall.
-  function browseDrop(slug, name, t) {
-    const from = filmSection(slug);
-    const back = () => { releaseFilm(slug); renderPocket(); };
-    if (!t.cid || t.cid === from) { back(); drawSoon(); return toast(`‘${titleOf(name)}’ is back on the shelf.`); }
-    ask(`This is not the movie's original category${from ? ` (${esc(nameOf(from))})` : ""}. Change it to <b>${esc(nameOf(t.cid))}</b>?`, () => {
-      back();
-      moveFilms([[slug, name]], t.sub || `${t.cid}/general`, { hand: true });
-    });
+  // Films let go on the wall: into the section they're over, asked first.
+  function browseDrop(films, t) {
+    const from = filmSection(films[0][0]);
+    if (t.same) { releaseFilms(films); return toast(`${callThem(films)} ${films.length === 1 ? "is" : "are"} back on the shelf.`); }
+    ask(films.length === 1 ? `This is not the movie's original category${from ? ` (${esc(nameOf(from))})` : ""}. Change it to <b>${esc(nameOf(t.cid))}</b>?` : `Move <b>${esc(callThem(films))}</b> to <b>${esc(nameOf(t.cid))}</b>?`, () => moveFilms(films, t.sub || `${t.cid}/general`, { hand: true }));
   }
 
   // The search box: matches as you type, in the store first, then all of Letterboxd.
@@ -6796,21 +6775,21 @@
       (held.length ? held.map(spine).join("") : `<p class="lbs-tray-empty">Drag films here to carry them between the wall and your folders.</p>`) +
       `</div>`;
   }
-  // Put films in the inventory.
+  // Put films in the inventory, or take them out.
   function holdFilms(films) {
-    const add = (list) => { for (const [slug, name] of films) if (!list.some(([x]) => x === slug)) list.push([slug, name]); };
-    if (toHouse()) { houseEdit(films.length === 1 ? `‘${titleOf(films[0][1])}’ is in your inventory.` : `${films.length} films in your inventory.`, (H) => add(H.held)); renderTray(); renderPocket(); return renderLibrary(); }
-    add(mine.held);
-    saveMine();
-    renderTray();
-    renderPocket();
-    renderLibrary();
+    const have = new Set(heldList().map(([x]) => x)), add = films.filter(([x]) => lib.place.has(x) && !have.has(x));
+    if (!add.length) return films.every(([x]) => lib.place.has(x)) ? null : toast(`${callThem(films)} isn't in the store yet, so it can't go in your inventory.`);
+    setHeld(`${callThem(add)} ${add.length === 1 ? "is" : "are"} in your inventory.`, (list) => [...list, ...add.map(([x, n]) => [x, n])]);
   }
-  function releaseFilm(slug) {
-    if (toHouse()) { if (house().held.some(([x]) => x === slug)) houseEdit("", (H) => { H.held = H.held.filter(([x]) => x !== slug); }); renderTray(); renderPocket(); return renderLibrary(); }
-    mine.held = mine.held.filter(([x]) => x !== slug);
+  function releaseFilms(films) {
+    const out = new Set(films.map(([x]) => x));
+    if (heldList().some(([x]) => out.has(x))) setHeld("", (list) => list.filter(([x]) => !out.has(x)));
+  }
+  function setHeld(label, fn) {
+    if (toHouse()) return houseEdit(label, (H) => { H.held = fn(H.held); });
+    mine.held = fn(mine.held || []);
     saveMine();
-    renderLibrary();
+    renderFolders();
   }
 
   // A drag is either a section from the workspace (cid) or a piece on the wall (ref "bay:shelf/slot").
@@ -6950,18 +6929,18 @@
     houseEdit(`Took ${nameOf(grabCid(g))} down to the inventory.`, (H) => setPlan(H, sh));
   }
 
-  // Where a DVD dropped at (sx, sy) on the canvas would go.
-  function dvdTarget(slug, sx, sy) {
-    const L = wall.lay, p = toWall(sx, sy);
+  // Where films let go at (sx, sy) on the canvas would go.
+  function filmsTarget(films, sx, sy) {
+    const L = wall.lay, p = toWall(sx, sy), mine = new Set(films.map(([x]) => x));
     const { b, s: sh } = bayAt(p);
     const run = L.runs.find((r) => r.bay === b && r.shelf === sh && p.x >= r.x0 - BOOKEND && p.x <= r.x1 + BOOKEND);
     if (!run) return null;
     const cid = L.secs[run.sec].id;
-    const here = (L.chunks.get(`${b}:${sh}`) || []).map((i) => L.films[i]).filter((f) => f.sec === run.sec && f.slug !== slug && f.x >= run.x0 - 1 && f.x <= run.x1 + 1);
+    const here = (L.chunks.get(`${b}:${sh}`) || []).map((i) => L.films[i]).filter((f) => f.sec === run.sec && !mine.has(f.slug) && f.x >= run.x0 - 1 && f.x <= run.x1 + 1);
     let near = null, best = Infinity;
     for (const f of here) { const d = Math.abs(f.x + f.w / 2 - p.x); if (d < best) { best = d; near = f; } }
     const after = near ? p.x > near.x + near.w / 2 : true;
-    const same = filmSection(slug) === cid;
+    const same = films.every(([x]) => filmSection(x) === cid);
     const ok = !edit.on || !same || sortOf(cid) === "index";
     const lineX = near ? (after ? near.x + near.w + 1 : near.x - 1) : run.x0;
     return { dvd: true, cid, target: near && near.slug, sub: near && near.sub, after, ok, same, bay: b, shelf: sh, x: lineX - 2, w: 4 };
@@ -6981,131 +6960,241 @@
     });
   }
 
-  // One drag system for pieces and DVDs: canvas, workspace and folders.
-  let grab = null; // { kind: "piece"|"dvd", ref | slug+name, from: "wall"|"tray", x, y, live, ghost }
-  function grabDown(g, e) { grab = { ...g, x: e.clientX, y: e.clientY, live: false }; }
+  /* ---------------- carrying things ----------------
+   * One drag, done with the mouse (the browser's own can hang macOS). What's
+   * carried: films (one, a selection, or a franchise, which is its films),
+   * folders, sections of the wall (Dev mode), or a film within its franchise's
+   * order. Whatever can take it has a data-drop, and lights up under it. */
+  let grab = null; // { kind: "films" | "folder" | "piece" | "order", …, from, x, y (picked up there), px, py (it's there now), live }
+  let justDragged = false; // (the click that ends a drag isn't one)
+  const grabDown = (g, e) => { e.preventDefault(); grab = { ...g, x: e.clientX, y: e.clientY }; };
+  // What a press picks up (the wall's own films and sections: see bindCanvas).
+  function liftOf(e) {
+    const on = (sel) => e.target.closest(sel);
+    if (e.shiftKey || e.metaKey || e.ctrlKey || e.altKey || on("input, select, textarea, a, .lbs-ctx, .lbs-menu")) return null;
+    // (one of several picked films brings the others along)
+    const films = (slugs, picked) => (slugs.length ? { kind: "films", films: withNames(picked && slugs.every((x) => picked.has(x)) ? [...picked.keys()].filter((x) => lib.place.has(x)) : slugs) } : null);
+    const piece = on(".lbs-tray .lbs-piece"), nth = on(".lbs-fr-list li"), row = on(".lbs-lv-row"), film = on(".lbs-lib-film"), fold = on(".lbs-library .lbs-folder"), fr = on("[data-fr]");
+    if (piece) return { kind: "piece", cid: piece.dataset.cid, from: "tray" };
+    if (nth) return { kind: "order", nth: +nth.dataset.i };
+    if (row) return lv.rows[+row.dataset.n] ? films(rowSlugs(lv.rows[+row.dataset.n]), lv.sel) : null;
+    if (film) return films([film.dataset.slug], libUI.msel);
+    if (fold) {
+      const id = fold.dataset.id;
+      if (id.startsWith("fr:")) return films(slugsOf(id), libUI.msel);
+      return fold.dataset.lfold ? { kind: "folder", id, ids: libUI.fsel.has(id) ? [...libUI.fsel] : [id] } : null;
+    }
+    if (fr) return films(slugsOf(`fr:${fr.dataset.fr}`));
+    const any = on(".lbs-pk, .lbs-dvd, .lbs-fbox, .lbs-sim-film, .lbs-card-poster, .lbs-find-list li[data-slug]");
+    return any && any.dataset.slug ? { kind: "films", films: [[any.dataset.slug, any.dataset.name]] } : null;
+  }
+  // It's moved far enough to be a drag: show it in the hand, and soon after, the boxes it can go in.
+  function lift(d) {
+    d.live = true;
+    if (d.kind === "piece" && edit.grab === "group") d[d.ref ? "group" : "pour"] = true;
+    d.ghost = ghostOf(d);
+    document.body.append(d.ghost);
+    showTip(null);
+    if (d.from === "wall" && d.films) wall.lifted = new Set(d.films.map(([x]) => x));
+    if (d.films || (d.ids && !lib.genres.has(d.id))) d.wait = setTimeout(() => openBins(d), 120);
+  }
+  function ghostOf(d) {
+    if (d.kind === "order") return h("div", "lbs-ghost", "↔");
+    if (d.kind === "folder") return h("div", "lbs-ghost", `${ICON_FOLDER} ${d.ids.length > 1 ? `${fmt(d.ids.length)} folders` : esc(nameOf(d.id))}`);
+    if (d.kind === "piece") {
+      const cid = grabCid(d), g = h("div", "lbs-piece lbs-piece-ghost", `<b>${esc(nameOf(cid))}</b>${d.pour ? "<span>all</span>" : d.group ? `<span>all ${groupRefs(cid).length}</span>` : ""}`);
+      g.style.setProperty("--h", hueOfBlock(cid));
+      if (!d.pour && !d.group) g.style.width = `${Math.max(30, Math.min(CAP, grabSize(d)) * wall.cam.z)}px`;
+      return g;
+    }
+    if (d.films.length > 1) return h("div", "lbs-ghost", esc(callThem(d.films)));
+    // one film: the box itself, cover facing you
+    const g = h("div", "lbs-box-ghost", boxHTML(...d.films[0], false));
+    fillPosters(g, false);
+    return g;
+  }
+  // Follow the pointer: what's under it that would take this, or where on a shelf or in a list it would land.
+  function track(d) {
+    const under = document.elementFromPoint(d.px, d.py), over = (sel) => (under ? under.closest(sel) : null), inBins = !!(bins.on && over(".lbs-pocket"));
+    const c = wall.canvas, r = c.getBoundingClientRect(), x = d.px - r.left, y = d.py - r.top, had = wall.dropHint, box = d.ghost.classList.contains("lbs-box-ghost");
+    d.ghost.classList.toggle("-in", inBins);
+    d.ghost.style.left = `${d.px + (box ? -40 : 12)}px`;
+    d.ghost.style.top = `${d.py + (box ? -60 : 10)}px`;
+    // What's under the pointer when the boxes come up, or change, wasn't aimed at: it doesn't count until you've
+    // moved, and near where they came up a box takes longer to open (you may just be looking).
+    const rest = bins.rest, gone = rest ? Math.hypot(d.px - rest.x, d.py - rest.y) : 0;
+    if (rest && gone > (rest.up ? 90 : 12)) bins.rest = null;
+    const still = inBins && bins.rest && (gone < 12 || performance.now() < rest.up + 300);
+    spring(still ? null : over(".lbs-bin[data-open]"), bins.rest ? 1500 : 450);
+    d.to = still ? rest.to && $(".lbs-bin.-here", root) : takes(d, over("[data-drop]"));
+    d.line = d.to || inBins ? null : lineAt(d, under);
+    wall.dropHint = under !== c || !(d.films || d.kind === "piece") ? null
+      : d.kind === "piece" ? (d.pour ? pourTarget : d.group ? groupTarget : dropTarget)(d, x, y)
+      : inPile(toWall(x, y)) ? { pile: true } : filmsTarget(d.films, x, y);
+    const L = d.line;
+    mark([[d.to, "-over"], [L && L.col, "-dropcol"], [L && L.row, L && L.after ? "-dropafter" : "-dropbefore"]].filter(([el]) => el));
+    creep(d, over(".lbs-lib-col > ul, .lbs-fr-list"));
+    if (had || wall.dropHint) drawSoon();
+  }
+  // Can it go there? (a folder: anywhere but itself and the inventory; a genre only changes its order)
+  function takes(d, el) {
+    const to = el && el.dataset.drop, inv = to === "@inv";
+    return to && (d.films || (d.kind === "piece" ? inv : d.ids && !inv && !lib.genres.has(d.id) && !d.ids.includes(to))) ? el : null;
+  }
+  // The classes that show where a drop would land. (Only what changed is touched, so nothing flickers.)
+  let marks = [];
+  function mark(next) {
+    const has = (list, [el, cls]) => list.some(([a, b]) => a === el && b === cls);
+    for (const m of marks) if (!has(next, m)) m[0].classList.remove(m[1]);
+    for (const m of next) if (!has(marks, m)) m[0].classList.add(m[1]);
+    marks = next;
+  }
+  // Kept near the end of a list, what you're carrying scrolls it.
+  function creep(d, list) {
+    const r = list && list.getBoundingClientRect(), flat = list && list.matches(".lbs-fr-list"), at = !list ? 0 : flat ? d.px - r.left : d.py - r.top, len = !list ? 0 : flat ? r.width : r.height;
+    d.push = !list ? 0 : at < 40 ? at - 40 : at > len - 40 ? at - len + 40 : 0;
+    if (!d.push || d.raf) return;
+    const since = performance.now(), step = () => {
+      d.raf = 0;
+      if (grab !== d || !d.push) return;
+      d.raf = requestAnimationFrame(step);
+      if (performance.now() - since < 300) return;
+      list[flat ? "scrollLeft" : "scrollTop"] += d.push * 0.4;
+      track(d);
+    };
+    d.raf = requestAnimationFrame(step);
+  }
+  // Put everything back as it was before the drag (letting go does its work after).
+  function endDrag() {
+    const d = grab;
+    if (!d) return;
+    grab = null;
+    clearTimeout(d.wait);
+    if (!d.live) return;
+    d.ghost.remove();
+    spring(null);
+    mark([]);
+    if (bins.on) closeBins();
+    wall.lifted = wall.dropHint = null;
+    drawSoon();
+  }
   window.addEventListener("mousemove", (e) => {
     const d = grab;
     if (!d) return;
-    if (!(e.buttons & 1)) return cancelAllDrags(); // released outside the window
-    if (!d.live) {
-      if (Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) < 5) return;
-      d.live = true;
-      if (d.kind === "piece" && !d.ref && edit.grab === "group") {
-        d.pour = true;
-        d.ghost = h("div", "lbs-piece lbs-piece-ghost", `<b>${esc(nameOf(d.cid))}</b><span>all</span>`);
-        d.ghost.style.setProperty("--h", hueOfBlock(d.cid));
-      } else if (d.kind === "piece" && d.ref && edit.grab === "group") {
-        const cid = grabCid(d), n = groupRefs(cid).length;
-        d.group = true;
-        d.ghost = h("div", "lbs-piece lbs-piece-ghost", `<b>${esc(nameOf(cid))}</b><span>all ${n}</span>`);
-        d.ghost.style.setProperty("--h", hueOfBlock(cid));
-      } else if (d.kind === "piece") {
-        const cid = grabCid(d);
-        d.ghost = h("div", "lbs-piece lbs-piece-ghost", `<b>${esc(nameOf(cid))}</b>`);
-        d.ghost.style.setProperty("--h", hueOfBlock(cid));
-        d.ghost.style.width = `${Math.max(30, Math.min(CAP, grabSize(d)) * wall.cam.z)}px`;
-      } else if (d.kind === "folder") {
-        d.ghost = h("div", "lbs-ghost", `${ICON_FOLDER} ${d.ids && d.ids.length > 1 ? `${fmt(d.ids.length)} folders` : esc(nameOf(d.id))}`);
-      } else if (d.films && d.films.length > 1) {
-        d.ghost = h("div", "lbs-ghost", `${fmt(d.films.length)} films`);
-      } else {
-        // The box itself, cover facing you, follows the pointer.
-        d.ghost = h("div", "lbs-box-ghost", boxHTML(d.slug, d.name, false));
-        fillPosters(d.ghost, false);
-        if (d.from === "wall") { wall.lifted = d.slug; drawSoon(); }
-      }
-      document.body.append(d.ghost);
-      showTip(null);
-    }
-    const big = d.kind === "dvd" && !(d.films && d.films.length > 1);
-    d.ghost.style.left = `${e.clientX + (big ? -40 : 12)}px`;
-    d.ghost.style.top = `${e.clientY + (big ? -60 : 10)}px`;
-    const c = wall.canvas, r = c.getBoundingClientRect();
-    const over = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
-    const onPile = over && d.kind === "dvd" && inPile(toWall(e.clientX - r.left, e.clientY - r.top));
-    wall.dropHint = onPile ? { pile: true } : over ? (d.kind === "piece" ? (d.pour ? pourTarget(d, e.clientX - r.left, e.clientY - r.top) : d.group ? groupTarget(d, e.clientX - r.left, e.clientY - r.top) : dropTarget(d, e.clientX - r.left, e.clientY - r.top)) : dvdTarget(d.slug, e.clientX - r.left, e.clientY - r.top)) : null;
-    root.querySelectorAll(".lbs-folder.-over").forEach((el) => el.classList.remove("-over"));
-    const under = document.elementFromPoint(e.clientX, e.clientY);
-    // Pulling a box down off the shelf (or over the tab) opens the inventory to drop it in.
-    if (d.kind === "dvd" && !ui.pocket && !edit.on && ((d.from === "wall" && e.clientY - d.y > 8) || (under && under.closest && under.closest(".lbs-pocket-tab")))) { ui.pocket = true; renderPocket(); }
-    root.querySelectorAll(".lbs-pocket.-over, .lbs-pocket-tab.-over").forEach((el) => el.classList.remove("-over"));
-    const pocketOver = d.kind === "dvd" && under && under.closest && under.closest(".lbs-pocket, .lbs-pocket-tab");
-    if (pocketOver) { pocketOver.classList.add("-over"); wall.dropHint = null; }
-    clearDropMarks();
-    d.libT = libDropTarget(under, e.clientY, d);
-    if (d.libT) {
-      d.libT.col.classList.add("-dropcol");
-      if (d.libT.row) d.libT.row.classList.add(d.libT.after ? "-dropafter" : "-dropbefore");
-      else d.libT.col.classList.add("-dropempty");
-    }
-    const folder = (d.kind === "dvd" || d.kind === "folder") && !(d.libT && d.libT.kind === "genre") && under?.closest?.(".lbs-folder[data-drop], .lbs-crumb[data-drop]");
-    if (folder) folder.classList.add("-over");
-    drawSoon();
+    if (!(e.buttons & 1)) return endDrag(); // let go outside the window
+    d.px = e.clientX; d.py = e.clientY;
+    if (!d.live) { if (Math.abs(d.px - d.x) + Math.abs(d.py - d.y) < 5) return; lift(d); }
+    track(d);
   });
   window.addEventListener("mouseup", (e) => {
     const d = grab;
     if (!d) return;
-    grab = null;
-    if (wall.lifted) { wall.lifted = null; drawSoon(); }
-    if (d.live) { wall.dragged = true; setTimeout(() => (wall.dragged = false), 0); }
-    if (d.ghost) d.ghost.remove();
-    const hint = wall.dropHint;
-    wall.dropHint = null;
-    root.querySelectorAll(".lbs-folder.-over").forEach((el) => el.classList.remove("-over"));
-    clearDropMarks();
-    if (!d.live) {
-      if (d.kind === "piece" && d.from === "wall") selectSection(grabCid(d));
-      return drawSoon();
-    }
-    const el = document.elementFromPoint(e.clientX, e.clientY);
-    const toTray = el && el.closest && el.closest(".lbs-tray, .lbs-pocket, .lbs-pocket-tab");
-    if (d.kind === "piece") {
-      if (toTray && d.group) {
-        const keep = new Set(groupRefs(grabCid(d)).map((r) => r.ref));
-        const sh = shelvesNow();
-        for (const k of Object.keys(sh)) { sh[k] = sh[k].filter((_, i) => !keep.has(`${k}/${i}`)); if (!sh[k].length) delete sh[k]; }
-        return houseEdit(`Took all of ${nameOf(grabCid(d))} down.`, (H) => setPlan(H, sh));
-      }
-      if (toTray) { if (d.from === "wall") unplaceGrab(d); return drawSoon(); }
-      if (hint && hint.pour) { if (hint.ok) return placePour(hint); toast("Not enough room from there on to fit the whole section."); return drawSoon(); }
-      if (hint && hint.group) { if (hint.ok) return placeGroup(hint); toast("The whole section doesn't fit there."); return drawSoon(); }
-      if (hint && hint.ok) return placeGrab(d, hint);
-      if (hint) toast("No room on that shelf.");
-      return drawSoon();
-    }
-    // Every finished drag leaves nothing selected.
-    if (d.kind !== "piece") setTimeout(() => { deselectAll(); renderLibrary(); }, 0);
-    // Dropped in a Library list (not on a folder row): the line showed where.
-    const lt = d.libT && el && el.closest && el.closest(".lbs-lib-col") === d.libT.col ? d.libT : null;
-    if (lt && lt.kind === "genre") { reorderGenres(d.id, lt.before); return drawSoon(); }
-    if (lt && d.kind === "dvd") {
-      const films = d.films && d.films.length > 1 ? d.films : [[d.slug, d.name]];
-      if (d.from === "tray") releaseFilm(d.slug);
-      if (lt.kind === "fr") return frInsert(lt.fid, films, lt.before);
-      return moveFilms(films, lt.id, { hand: true });
-    }
-    if (d.kind === "folder") {
-      const f = el && el.closest && el.closest(".lbs-folder[data-drop], .lbs-crumb[data-drop]");
-      const to = f && f.dataset.drop;
-      if (to) moveFolders((d.ids || [d.id]).filter((x) => x !== to), to);
-      return drawSoon();
-    }
-    // A DVD (or several, from the Library's list)
-    const many = d.films && d.films.length > 1 ? d.films : null;
-    if (toTray) { if (d.from === "wall" || d.from === "lib") holdFilms(many || [[d.slug, d.name]]); return drawSoon(); }
-    const folder = el && el.closest && el.closest(".lbs-folder[data-drop], .lbs-crumb[data-drop]");
-    if (folder && folder.dataset.drop) {
-      if (d.from === "tray") releaseFilm(d.slug);
-      return moveFilms(many || [[d.slug, d.name]], folder.dataset.drop, { hand: true });
-    }
-    if (hint && hint.pile) return moveFilms(many || [[d.slug, d.name]], UNCAT);
-    if (many) { toast("Drop a group onto a folder or your inventory, or use Move to…"); return drawSoon(); }
-    if (!edit.on) { if (hint) return browseDrop(d.slug, d.name, hint); return drawSoon(); }
-    if (hint && hint.ok) return dropDvd(d.slug, d.name, hint);
-    if (hint && !hint.ok) toast(`To arrange ${nameOf(hint.cid)} by hand, click its sign and choose “Index”.`);
-    drawSoon();
+    if (d.live) { d.px = e.clientX; d.py = e.clientY; track(d); }
+    const to = d.to && d.to.dataset.drop, hint = wall.dropHint, was = lib;
+    endDrag();
+    if (!d.live) return d.kind === "piece" && d.ref ? selectSection(grabCid(d)) : undefined;
+    justDragged = true;
+    setTimeout(() => (justDragged = false), 0);
+    if (d.films || d.ids) deselectAll(); // every finished drag leaves nothing selected
+    // (after the next frame, so the drawer closes at once rather than when the work's done)
+    requestAnimationFrame(() => setTimeout(() => {
+      letGo(d, to, hint);
+      if (lib === was) renderLibrary(); // (an edit has already redrawn it)
+    }));
   });
+  // Escape, or the window losing focus, drops whatever is being carried.
+  window.addEventListener("blur", endDrag);
+  window.addEventListener("keydown", (e) => { if (e.key === "Escape" && grab && grab.live) { e.stopPropagation(); e.preventDefault(); endDrag(); } }, true);
+
+  // Let go over something that takes it, a place in a list, or the wall.
+  function letGo(d, to, hint) {
+    const L = d.line;
+    if (d.kind === "piece") return dropPiece(d, to, hint);
+    if (d.kind === "order") {
+      if (!L || !ui.fr) return;
+      const [f] = ui.fr.films.splice(d.nth, 1);
+      ui.fr.films.splice(L.at > d.nth ? L.at - 1 : L.at, 0, f);
+      return renderFranchise();
+    }
+    if (d.ids) return to ? moveFolders(d.ids, to) : L ? reorderGenres(d.id, L.before) : null;
+    if (to) return to === "@inv" ? holdFilms(d.films) : moveFilms(d.films, to, { hand: true });
+    if (L && L.fid) { releaseFilms(d.films); return frInsert(L.fid, d.films, L.before); }
+    if (L) return moveFilms(d.films, L.id, { hand: true });
+    if (!hint) return;
+    if (hint.pile) return moveFilms(d.films, UNCAT);
+    if (!edit.on || d.films.length > 1) return browseDrop(d.films, hint);
+    if (hint.ok) return dropDvd(...d.films[0], hint);
+    toast(`To arrange ${nameOf(hint.cid)} by hand, click its sign and choose “Index”.`);
+  }
+  function dropPiece(d, to, hint) {
+    if (to && d.group) {
+      const keep = new Set(groupRefs(grabCid(d)).map((r) => r.ref)), sh = shelvesNow();
+      for (const k of Object.keys(sh)) { sh[k] = sh[k].filter((_, i) => !keep.has(`${k}/${i}`)); if (!sh[k].length) delete sh[k]; }
+      return houseEdit(`Took all of ${nameOf(grabCid(d))} down.`, (H) => setPlan(H, sh));
+    }
+    if (to) return d.ref ? unplaceGrab(d) : null;
+    if (!hint) return;
+    if (hint.ok) return hint.pour ? placePour(hint) : hint.group ? placeGroup(hint) : placeGrab(d, hint);
+    toast(hint.pour ? "Not enough room from there on to fit the whole section." : hint.group ? "The whole section doesn't fit there." : "No room on that shelf.");
+  }
+
+  /* While films or a folder are carried, the drawer at the bottom shows boxes
+   * to drop them in: your inventory and every genre. Held over one that has
+   * folders in it, it blinks and opens, as a folder does in Finder; the big
+   * Back goes up again. */
+  const bins = { on: null, at: null, rest: null, held: null, t: 0 }; // on: what's carried; at: the open folder; rest: where the pointer was when they came up or changed (see track); held: the box about to open
+  const aboveOf = (id) => folderPath(id).slice(-2, -1)[0] || null;
+  function openBins(d) {
+    Object.assign(bins, { on: d, at: null, rest: null });
+    root.classList.add("lbs-carrying");
+    renderPocket();
+    const pk = $(".lbs-pocket", root);
+    if (d.py > pk.offsetParent.getBoundingClientRect().top + pk.offsetTop) bins.rest = { x: d.px, y: d.py, up: performance.now() }; // (come up under the pointer)
+    d.wait = setTimeout(() => track(d), 180); // (once they've slid into place)
+  }
+  function closeBins() {
+    bins.on = null;
+    root.classList.remove("lbs-carrying");
+    renderPocket();
+  }
+  function spring(el, wait) {
+    if (bins.held === el) return;
+    clearTimeout(bins.t);
+    if (bins.held) bins.held.classList.remove("-hold", "-blink");
+    bins.held = el;
+    if (!el) return;
+    const back = el.matches(".-back");
+    el.style.setProperty("--hold", `${wait}ms`);
+    el.classList.add("-hold");
+    bins.t = setTimeout(() => {
+      el.classList.add("-blink");
+      bins.t = setTimeout(() => {
+        const d = bins.on;
+        bins.at = el.dataset.open || null;
+        bins.rest = { x: d.px, y: d.py, to: back ? null : bins.at };
+        renderPocket();
+        track(d);
+      }, 240);
+    }, back ? 160 : wait);
+  }
+  function renderBins(pk) {
+    const d = bins.on, at = bins.at, inside = (id) => kidsOf(id).folders.filter((x) => d.films || (x !== UNCAT && !d.ids.includes(x)));
+    const label = (id) => esc(nameOf(id)).replace(/\//g, "/<wbr>"), bin = (cls, html, to, open) => `<div class="lbs-bin ${cls}"${to ? ` data-drop="${esc(to)}"` : ""}${open == null ? "" : ` data-open="${esc(open)}"`}><span>${html}</span></div>`;
+    const list = inside(at), held = heldList().length;
+    pk.innerHTML =
+      `<p class="lbs-bins-top"><b>${at ? esc(fullPath(at)) : "Where to?"}</b> Let go on a box to put ${d.films && d.films.length === 1 || d.ids && d.ids.length === 1 ? "it" : "them"} there, or hold over one to open it.</p>` +
+      `<div class="lbs-bins-side">` +
+      (at
+        ? bin("-back", `${ICON_LEFT}<b>Back</b><small>${esc(aboveOf(at) ? nameOf(aboveOf(at)) : "All genres")}</small>`, null, aboveOf(at) || "") + bin("-here", `${d.films ? "Just" : "Into"} ${label(at)}`, at)
+        : d.films ? bin("-inv", `${ICON_FOLDER}<b>Inventory</b>${held ? `<small>${plural(held, "film")}</small>` : ""}`, "@inv") : "") +
+      `</div><div class="lbs-bins-grid">${list.map((id) => { const more = inside(id).length; return bin(more ? "-more" : "", label(id), id, more ? id : null); }).join("")}</div>`;
+    // as many across as makes the boxes biggest (about twice as wide as they're tall), with every one showing
+    const g = $(".lbs-bins-grid", pk), size = (k) => Math.min(g.clientWidth / k / 2, g.clientHeight / Math.ceil(list.length / k), 130);
+    let across = 1;
+    for (let k = 2; k <= list.length; k++) if (size(k) > size(across) + 0.5) across = k;
+    g.style.setProperty("--across", across);
+    g.style.setProperty("--fs", `${Math.max(11, Math.min(15, size(across) / 5.4)).toFixed(1)}px`);
+  }
 
   // Click a shelf sign: how this section is ordered.
   function openSortPick(sec, sx, sy) {
@@ -7173,37 +7262,25 @@
     for (const set of [H.genres, H.cats, H.subs]) if (set && set[id]) set[id] = { ...set[id], name };
     H.names[id] = name;
   }
-  /* Dropping into a Library list. A line shows where the drop lands: in a
-   * franchise (hand-ordered) exactly where you let go; in any other folder at
-   * the film's alphabetical place, which is where it will sit. Genres, at the
-   * top level, can be dragged into a new order the same way. */
-  function clearDropMarks() {
-    if (!root) return;
-    root.querySelectorAll(".lbs-lib-col.-dropcol, .lbs-lib-col.-dropempty, .lbs-lib-row.-dropbefore, .lbs-lib-row.-dropafter").forEach((el) => el.classList.remove("-dropcol", "-dropempty", "-dropbefore", "-dropafter"));
-  }
-  function gapAt(rows, y) {
-    for (let i = 0; i < rows.length; i++) { const r = rows[i].getBoundingClientRect(); if (y < r.top + r.height / 2) return i; }
-    return rows.length;
-  }
-  function libDropTarget(under, y, d) {
-    const col = under && under.closest && under.closest(".lbs-library .lbs-lib-col[data-colid]");
+  /* Where in a list a drop would land, shown as a line: in a franchise (its
+   * window, or its folder) and among the genres, exactly where you let go; in
+   * any other folder at the film's alphabetical place, which is where it will
+   * sit. Not in the folder it's already in. */
+  function lineAt(d, under) {
+    const list = under && under.closest(".lbs-fr-list"), col = under && under.closest(".lbs-library .lbs-lib-col[data-colid]");
+    const rows = (sel) => [...(list || col).querySelectorAll(sel)];
+    // the gap nearest the pointer (across, in the franchise's window)
+    const gap = (rs) => { const i = rs.findIndex((el) => { const r = el.getBoundingClientRect(); return list ? d.px < r.left + r.width / 2 : d.py < r.top + r.height / 2; }), at = i < 0 ? rs.length : i; return { row: rs[Math.min(at, rs.length - 1)] || null, after: at >= rs.length, at, before: at < rs.length ? rs[at].dataset.slug || rs[at].dataset.id : null }; };
+    if (d.kind === "order") return list ? gap(rows("li")) : null;
     if (!col) return null;
     const cid = col.dataset.colid;
-    if (d.kind === "folder") {
-      if (!lib.genres.has(d.id) || cid !== "") return null;
-      const rows = [...col.querySelectorAll(".lbs-folder[data-id]")].filter((r) => lib.genres.has(r.dataset.id));
-      const i = gapAt(rows, y);
-      return { kind: "genre", col, row: rows[Math.min(i, rows.length - 1)], after: i >= rows.length, before: i < rows.length ? rows[i].dataset.id : null };
-    }
-    if (d.kind !== "dvd" || !cid || under.closest(".lbs-folder[data-drop], .lbs-crumb[data-drop]")) return null;
-    const rows = [...col.querySelectorAll(".lbs-lib-film")];
-    if (cid.startsWith("fr:")) {
-      const i = gapAt(rows, y);
-      return { kind: "fr", fid: cid.slice(3), col, row: rows[Math.min(i, rows.length - 1)] || null, after: i >= rows.length, before: i < rows.length ? rows[i].dataset.slug : null };
-    }
-    const first = d.films && d.films.length ? d.films[0][1] : d.name;
-    const at = rows.find((r) => titleCmp(r.dataset.name || "", first || "") > 0);
-    return { kind: "into", id: cid, col, row: at || rows[rows.length - 1] || null, after: !at && rows.length > 0 };
+    if (d.ids) return cid === "" && lib.genres.has(d.id) ? { col, ...gap(rows(".lbs-folder").filter((r) => lib.genres.has(r.dataset.id))) } : null;
+    if (!d.films || !cid) return null;
+    if (cid.startsWith("fr:")) return { col, fid: cid.slice(3), ...gap(rows(".lbs-lib-film")) };
+    const to = landingSub(cid);
+    if (d.films.every(([x]) => lib.place.get(x) === to)) return null;
+    const rs = rows(".lbs-lib-film"), at = rs.find((r) => titleCmp(r.dataset.name || "", d.films[0][1] || "") > 0);
+    return { col, id: cid, row: at || rs[rs.length - 1] || null, after: !at };
   }
   function reorderGenres(id, beforeId) {
     if (!id || id === beforeId) return;
@@ -7224,6 +7301,15 @@
     refresh();
     const added = films.filter(([x]) => !fr.films.some(([y]) => y === x)).length;
     toast(added ? `Added ${added === 1 ? `‘${titleOf(films[0][1])}’` : `${fmt(added)} films`} to ${fr.name}.` : `Reordered ${fr.name}.`);
+  }
+  // Pick a folder's row, or unpick it; with range, everything from the last one picked to this.
+  function pickRow(key, side, range) {
+    const M = libUI.msel, keys = libUI.keys[side] || [], a = range ? keys.indexOf(libUI.anchor) : -1, b = keys.indexOf(key);
+    const slugs = (a >= 0 && b >= 0 ? keys.slice(Math.min(a, b), Math.max(a, b) + 1) : [key]).flatMap(slugsOf), off = !range && slugs.every((x) => M.has(x));
+    for (const [x, n] of withNames(slugs)) if (off) M.delete(x); else M.set(x, n);
+    if (a < 0) libUI.anchor = key;
+    libUI.sel = M.size === 1 ? [...M][0] : null;
+    libUI.focus = libUI.sel ? { film: libUI.sel } : null;
   }
   function deselectAll() {
     libUI.sel = null; libUI.msel = new Map(); libUI.fsel = new Set(); libUI.anchor = null; libUI.focus = null;
@@ -7326,8 +7412,7 @@
   // Take films out of the store (search finds them again: Add to store).
   function removeFilms(films) {
     if (!films.length) return;
-    const label = films.length === 1 ? `Removed ‘${titleOf(films[0][1])}’ from the store.` : `Removed ${fmt(films.length)} films from the store.`;
-    houseEdit(label, (H) => takeOut(H, films));
+    houseEdit(`Removed ${callThem(films)} from the store.`, (H) => takeOut(H, films));
   }
   function takeOut(H, films) {
     const gone = new Set(films.map(([x]) => x));
@@ -7357,7 +7442,7 @@
     if (!opts.fr && lib.frOf) {
       const inSet = new Set(films.map(([x]) => x));
       const partial = new Map();
-      for (const [x] of films) { const fid = lib.frOf.get(x); if (fid && lib.frs[fid].films.some(([y]) => !inSet.has(y))) partial.set(fid, lib.frs[fid]); }
+      for (const [x] of films) { const fid = lib.frOf.get(x); if (fid && slugsOf(`fr:${fid}`).some((y) => !inSet.has(y))) partial.set(fid, lib.frs[fid]); }
       if (partial.size) return askFranchiseMove(films, target, partial, opts);
     }
     // A big batch: say so first, then do it on the next frame.
@@ -7366,32 +7451,32 @@
       return setTimeout(() => moveFilms(films, target, { ...opts, fr: true, now: true }), 40);
     }
     if (toHouse()) {
-      const label = films.length === 1 ? `‘${titleOf(films[0][1])}’` : `${films.length} films`;
       const star = opts.hand && sub !== UNCAT_SUB && new Set(films.map(([x]) => unitKey(x))).size === 1;
-      return houseEdit(`${label} → ${fullPath(sub)}${star ? " ★" : ""}`, (H) => {
+      return houseEdit(`${callThem(films)} → ${fullPath(sub)}${star ? " ★" : ""}`, (H) => {
         const moving = new Set(films.map(([slug]) => slug));
         H.held = H.held.filter(([x]) => !moving.has(x));
         for (const [slug, name] of films) { H.place[slug] = spot(sub, name, star); if (H.removed) delete H.removed[slug]; }
       });
     }
-    const before = films.map(([slug]) => [slug, mine.place[slug]]);
+    const before = films.map(([slug]) => [slug, mine.place[slug]]), held = mine.held, moving = new Set(films.map(([x]) => x));
     // (a big batch stays yours: sharing each move would be thousands of posts)
     if (films.length <= 25) for (const [slug] of films) shareEdit("place", slug, sub);
     const prevView = mine.view;
     for (const [slug, name] of films) mine.place[slug] = [sub, name];
+    mine.held = held.filter(([x]) => !moving.has(x));
     mine.recent = [sub, ...(mine.recent || []).filter((x) => x !== sub)].slice(0, 6);
     mine.view = "mine";
     saveMine();
     refresh();
-    const label = films.length === 1 ? `‘${titleOf(films[0][1])}’` : `${films.length} films`;
     toast(
-      `${label} → ${fullPath(sub)}${prevView === "community" ? ". Showing your shelves." : ""}`,
+      `${callThem(films)} → ${fullPath(sub)}${prevView === "community" ? ". Showing your shelves." : ""}`,
       () => {
         for (const [slug, prev] of before) {
           if (prev) mine.place[slug] = prev;
           else delete mine.place[slug];
         }
         mine.view = prevView;
+        mine.held = held;
         saveMine();
         refresh();
       }
@@ -7414,63 +7499,30 @@
     toastTimer = setTimeout(() => (t.hidden = true), undo ? 7000 : 4000);
   }
 
-  /* ---------------- drag and drop ----------------
-   * Reordering a franchise's films in its editor. (Films, folders and
-   * pieces are carried by the grab system further down.) */
-  let frDrag = null;
-  function onDragStart(e) {
-    const fl = e.target.closest && e.target.closest(".lbs-fr-list li");
-    if (fl) frDrag = +fl.dataset.i;
-    else e.preventDefault();
-  }
-  function onDragEnd() {
-    frDrag = null;
-    root.querySelectorAll(".lbs-fr-list li.-before").forEach((x) => x.classList.remove("-before"));
-  }
-  function onDragOver(e) {
-    if (frDrag == null) return;
-    const li = e.target.closest && e.target.closest(".lbs-fr-list li");
-    root.querySelectorAll(".lbs-fr-list li.-before").forEach((x) => x.classList.remove("-before"));
-    if (li) { e.preventDefault(); li.classList.add("-before"); }
-  }
-  function onDrop(e) {
-    const li = frDrag != null && e.target.closest && e.target.closest(".lbs-fr-list li");
-    const from = frDrag;
-    frDrag = null;
-    if (!li || !ui.fr) return;
-    e.preventDefault();
-    const [m] = ui.fr.films.splice(from, 1);
-    ui.fr.films.splice(+li.dataset.i, 0, m);
-    renderFranchise();
-  }
-
   // Right-click a film: Move to…
   function onContextMenu(e) {
-    const any = e.target.closest && e.target.closest(".lbs-lib-film, .lbs-lv-row, .lbs-pk, .lbs-find-list li[data-slug], .lbs-dvd");
-    if (any && any.dataset.slug) {
-      e.preventDefault();
-      // In the list, a right-click on a selected row acts on the whole selection.
-      if (any.classList.contains("lbs-lv-row")) {
-        const r = lv.rows[+any.dataset.n];
-        if (r && r.fr) { if (rowSel(r) !== 2) { lvSetSel(new Set(r.members)); lvRefreshSel(); } return openFilmMenu(null, null, e.clientX, e.clientY, "lv", r.fr); }
-        if (lv.sel.has(any.dataset.slug) && lv.sel.size > 1) return openFilmMenu(null, null, e.clientX, e.clientY, "lv");
-      }
-      if (any.classList.contains("lbs-lib-film") && libUI.msel.size > 1 && libUI.msel.has(any.dataset.slug)) return openFilmMenu(null, null, e.clientX, e.clientY, "lib");
-      return openFilmMenu(any.dataset.slug, any.dataset.name || lib.names.get(any.dataset.slug) || any.dataset.slug, e.clientX, e.clientY);
-    }
+    const any = e.target.closest(".lbs-lib-film, .lbs-lv-row, .lbs-library .lbs-folder.-fr, .lbs-pk, .lbs-find-list li[data-slug], .lbs-dvd");
+    if (!any) return;
+    e.preventDefault();
+    const { slug, name } = any.dataset, at = [e.clientX, e.clientY];
+    // On one of several picked, the menu is for them all; on a franchise, for its films.
+    if (any.classList.contains("lbs-lv-row")) {
+      const r = lv.rows[+any.dataset.n];
+      if (r && r.fr && rowSel(r) !== 2) { lvSetSel(new Set(r.members)); lvRefreshSel(); }
+      if (r && (r.fr || lv.sel.has(slug)) && lv.sel.size > 1) return openFilmMenu(null, null, ...at, "lv", r.fr && lv.sel.size === r.members.length ? r.fr : null);
+    } else if (any.dataset.id) {
+      const slugs = slugsOf(any.dataset.id);
+      if (!slugs.every((x) => libUI.msel.has(x))) { libUI.msel = new Map(withNames(slugs)); renderLibrary(); }
+      return openFilmMenu(null, null, ...at, "lib", libUI.msel.size === slugs.length ? any.dataset.id.slice(3) : null);
+    } else if (any.matches(".lbs-lib-film") && libUI.msel.size > 1 && libUI.msel.has(slug)) return openFilmMenu(null, null, ...at, "lib");
+    openFilmMenu(slug, name || lib.names.get(slug) || slug, ...at);
   }
 
   // Right-click a film (a spine, a row, a cover): what you can do with it.
   // The films picked, in the order they're shown (the list's rows, or the folder's).
   function pickedInOrder(from) {
     const picked = from === "lib" ? new Set(libUI.msel.keys()) : new Set(lv.sel);
-    const order = [];
-    if (from === "lib") {
-      // long columns keep their full order; short ones are all on screen
-      for (const c of Object.values(libUI.vcols || {})) order.push(...((c && c.slugs) || []));
-      if (root) root.querySelectorAll(".lbs-library .lbs-lib-film[data-slug]").forEach((r) => order.push(r.dataset.slug));
-    }
-    else for (const r of lv.rows || []) order.push(...(r.fr ? r.members : [r.slug]));
+    const order = from === "lib" ? Object.values(libUI.keys).flat().flatMap(slugsOf) : (lv.rows || []).flatMap(rowSlugs);
     const out = [...new Set(order.filter((x) => picked.has(x)))];
     for (const x of picked) if (!out.includes(x)) out.push(x);
     return out.filter((x) => lib.place.has(x)).map((x) => [x, lib.names.get(x) || (from === "lib" && libUI.msel.get(x)) || x]);
@@ -7610,77 +7662,10 @@
     try { nativeColor.showPicker(); } catch { nativeColor.click(); }
   }
 
-  /* That drag, done with the mouse rather than the browser's drag and drop
-   * (which can hang macOS when it goes wrong), feeding the handlers above. */
-  let mdnd = null; // { src, x, y, live, ghost }
-  let swallowClick = false;
-  const fakeDT = { setData() {}, setDragImage() {}, effectAllowed: "", dropEffect: "" };
-  const dndEvent = (target, e) => ({ target, relatedTarget: null, clientX: e.clientX, clientY: e.clientY, dataTransfer: fakeDT, preventDefault() {} });
-  function mouseDndDown(e) {
-    if (e.button !== 0 || e.target.closest("button, a, input, textarea, select, label")) return;
-    const src = e.target.closest("[data-dnd]");
-    if (!src || !root.contains(src)) return;
-    mdnd = { src, x: e.clientX, y: e.clientY, live: false };
-  }
-  function mouseDndCancel() {
-    if (!mdnd) return;
-    if (mdnd.ghost) mdnd.ghost.remove();
-    if (mdnd.live) onDragEnd();
-    mdnd = null;
-  }
-  window.addEventListener("mousemove", (e) => {
-    const d = mdnd;
-    if (!d) return;
-    if (!(e.buttons & 1)) return mouseDndCancel(); // the button came up somewhere we didn't hear
-    if (!d.live) {
-      if (Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) < 5) return;
-      let stopped = false;
-      onDragStart({ ...dndEvent(d.src, e), preventDefault() { stopped = true; } });
-      if (stopped || frDrag == null) { mdnd = null; return; }
-      d.live = true;
-      d.ghost = h("div", "lbs-ghost", "↕");
-      document.body.append(d.ghost);
-    }
-    e.preventDefault();
-    d.ghost.style.left = `${e.clientX + 12}px`;
-    d.ghost.style.top = `${e.clientY + 10}px`;
-    const under = document.elementFromPoint(e.clientX, e.clientY);
-    if (under) onDragOver(dndEvent(under, e));
-  });
-  window.addEventListener("mouseup", (e) => {
-    const d = mdnd;
-    if (!d) return;
-    mdnd = null;
-    if (!d.live) return;
-    if (d.ghost) d.ghost.remove();
-    swallowClick = true;
-    setTimeout(() => (swallowClick = false), 0);
-    const under = document.elementFromPoint(e.clientX, e.clientY);
-    if (under && root.contains(under)) onDrop(dndEvent(under, e));
-    onDragEnd();
-  });
-  // Escape, or the window losing focus, drops whatever is being carried.
-  function cancelAllDrags() {
-    mouseDndCancel();
-    if (grab) {
-      if (grab.ghost) grab.ghost.remove();
-      grab = null;
-      wall.dropHint = null;
-      if (wall.lifted) wall.lifted = null;
-      root && root.querySelectorAll(".-over").forEach((el) => el.classList.remove("-over"));
-      drawSoon();
-    }
-  }
-  window.addEventListener("blur", cancelAllDrags);
-  window.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape") return;
-    if (mdnd || grab) { e.stopPropagation(); e.preventDefault(); cancelAllDrags(); }
-  }, true);
-
   /* ---------------- clicks, typing ---------------- */
 
   function onClick(e) {
-    if (swallowClick) { swallowClick = false; e.preventDefault(); return; }
+    if (justDragged) return;
     // A click anywhere else saves the name being typed, then does what it
     // does; the redraw waits until after, so the click lands where it was aimed.
     const nb = root.querySelector(NAME_BOXES);
@@ -7734,7 +7719,7 @@
       if (act === "star") { const xs = (btn.dataset.key ? slugsOf(btn.dataset.key) : fs ? [fs] : (ui.ctxFilms || []).map(([x]) => x)).filter((x) => lib.place.get(x) !== UNCAT_SUB); return setStars(xs, !xs.every(isStar)); }
       if (act === "score") return openScoreMenu(btn.dataset.key, btn);
       if (act === "score-to") {
-        const key = btn.dataset.key, films = slugsOf(key).map((x) => [x, lib.names.get(x) || x]);
+        const key = btn.dataset.key, films = withNames(slugsOf(key));
         return ui.film && ui.film.slug === key ? fileFilm(key, ui.film.name, btn.dataset.id) : moveFilms(films, btn.dataset.id, { fr: key.startsWith("fr:") });
       }
       if (act === "scores") { lv.scores = !lv.scores; if (!lv.scores && lv.sort === "score") lv.sort = "pop"; saveLv(); return renderLibrary(); }
@@ -7744,7 +7729,6 @@
       if (act === "lb-trailer") return openTrailer(btn.dataset.yt, btn.dataset.name);
       if (act === "tr-close") return closeTrailer();
       if (act === "f-hold") {
-        if (!lib.place.has(fs)) return toast(`‘${titleOf(fn)}’ isn't in the store yet, so it can't go in your inventory.`);
         ui.pocket = true; return holdFilms([[fs, fn]]); // its toast has Undo
       }
       if (act === "settings") return toggleMenu(".lbs-settings");
@@ -7752,10 +7736,12 @@
       if (act === "lib-up") { libUI.path.pop(); libUI.adding = null; return renderLibrary(); }
       if (act === "lib-root") { libUI.path = []; libUI.adding = null; return renderLibrary(); }
       if (act === "lib-to") { libUI.path = libUI.path.slice(0, +btn.dataset.i + 1); libUI.adding = null; return renderLibrary(); }
+      // ⌘-, ⌥- or Shift-click picks a row of a folder as in Finder: a film, a
+      // franchise (all its films) or a folder
+      const row = act === "lib-film" ? fs : act === "lib-open" && id.startsWith("fr:") ? id : null;
+      if (row && (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey)) { pickRow(row, btn.closest(".lbs-lib-col").dataset.side, e.shiftKey); return renderLibrary(); }
       if (act === "lib-open") {
-        if (wall.dragged) return;
         const fid = btn.dataset.id;
-        // Cmd/Ctrl-click (or Shift-click) a folder: highlight it, Finder style
         if ((e.metaKey || e.ctrlKey || e.shiftKey) && btn.dataset.lfold) {
           if (libUI.fsel.has(fid)) libUI.fsel.delete(fid); else libUI.fsel.add(fid);
           return renderLibrary();
@@ -7772,30 +7758,14 @@
         return renderLibrary();
       }
       if (act === "lib-film") {
-        if (wall.dragged) return;
-        const M = libUI.msel;
-        if (e.shiftKey && libUI.anchor) {
-          // Shift-click: everything between the last click and this one
-          const col = btn.closest(".lbs-lib-col"), side = (col && col.dataset.side) || "right";
-          const order = (libUI.vcols[side] && libUI.vcols[side].slugs) || [...col.querySelectorAll(".lbs-lib-film")].map((x) => x.dataset.slug);
-          const a = order.indexOf(libUI.anchor), b = order.indexOf(fs);
-          if (a >= 0 && b >= 0) for (const x of order.slice(Math.min(a, b), Math.max(a, b) + 1)) M.set(x, lib.names.get(x) || x);
-          else M.set(fs, fn);
-        } else if (e.metaKey || e.ctrlKey || e.altKey) {
-          // Cmd/Ctrl/Option-click: highlight or unhighlight this one
-          if (M.has(fs)) M.delete(fs); else M.set(fs, fn);
-          libUI.anchor = fs;
-        } else {
-          const only = M.size === 1 && M.has(fs);
-          libUI.msel = new Map(only ? [] : [[fs, fn]]);
-          libUI.anchor = fs;
-          libUI.fsel = new Set();
-          // one click previews the film on the left (as Details would)
-          if (!only) openFilm(fs, fn, { col: (btn.closest(".lbs-lib-col") || {}).dataset?.colid ?? null }); else closeFilm();
-        }
-        const m = libUI.msel;
-        libUI.sel = m.size === 1 ? [...m][0] : null;
-        libUI.focus = libUI.sel ? { film: libUI.sel } : null;
+        const only = libUI.msel.size === 1 && libUI.msel.has(fs);
+        libUI.msel = new Map(only ? [] : [[fs, fn]]);
+        libUI.anchor = fs;
+        libUI.fsel = new Set();
+        libUI.sel = only ? null : [fs, fn];
+        libUI.focus = only ? null : { film: libUI.sel };
+        // one click previews the film on the left (as Details would)
+        if (only) closeFilm(); else openFilm(fs, fn, { col: (btn.closest(".lbs-lib-col") || {}).dataset?.colid ?? null });
         return renderLibrary();
       }
       if (act === "lib-nofilter") { libUI.noFilter = !libUI.noFilter; mine.lv = { ...(mine.lv || {}), noFilter: libUI.noFilter }; saveMine(); return renderLibrary(); }
@@ -7839,9 +7809,8 @@
       if (act === "lv-reset") { lv.f = {}; lv.y0 = lv.y1 = ""; lv.q = ""; const qi = $(".lbs-lv-q", root); if (qi) qi.value = ""; saveLv(); return renderLibrary(); }
       if (act === "lv-move") return openMovePick(lv.sel.size ? lvFilms() : libUI.sel ? [libUI.sel] : []);
       if (act === "lv-hold") {
-        const films = lvFilms().filter(([x]) => lib.place.has(x));
         ui.pocket = true;
-        return holdFilms(films); // its toast has Undo
+        return holdFilms(lvFilms()); // its toast has Undo
       }
       if (act === "lv-remove") { const films = lvFilms(); if (!films.length) return; return ask(`Remove <b>${plural(films.length, "film")}</b> from the store? (Search finds them again: Add to store.)`, () => { lv.selecting = false; lvSetSel(new Set()); removeFilms(films); }, "Remove"); }
       if (act === "lv-uncat") { const films = lvFilms(); lv.selecting = false; lvSetSel(new Set()); return moveFilms(films, UNCAT); }
@@ -7871,7 +7840,7 @@
       if (act === "f-editx") { openFilm(fs, fn); ui.pane = "edit"; return renderFilm(); }
       if (act === "f-edit") { if (!ui.film || ui.film.slug !== fs) { ui.film = { slug: fs, name: fn }; filmDetails(fs).then((d) => ui.film && ui.film.slug === fs && renderFilm(d)); } ui.pane = ui.pane === "edit" ? null : "edit"; return renderFilm(); }
       if (act === "f-sort") { closeFilm(); $(".lbs-card", root).hidden = true; return openSort(fs, fn); }
-      if (act === "f-return") { releaseFilm(fs); renderPocket(); drawSoon(); return toast(`‘${titleOf(fn)}’ is back on the shelf.`); }
+      if (act === "f-return") { releaseFilms([[fs, fn]]); drawSoon(); return toast(`‘${titleOf(fn)}’ is back on the shelf.`); }
       if (act === "f-color-reset") { delete mine.colors[fs]; saveMine(); drawSoon(); return renderFilm(); }
       if (act === "pocket") { ui.pocket = !ui.pocket; return renderPocket(); }
       if (act === "mine-save") return backupMine();
@@ -8202,12 +8171,10 @@
       if (k === "f" && fv.querySelector(".lbs-sort-q")) { e.preventDefault(); return fv.querySelector(".lbs-sort-q").focus(); }
     }
     if (mod && e.key.toLowerCase() === "a" && libUI.open && lv.mode !== "list" && !(document.activeElement && document.activeElement.closest && document.activeElement.closest(".lbs-lv-list"))) {
-      const col = $(".lbs-library .lbs-lib-col.-right", root);
-      const side = "right";
-      const slugs = (libUI.vcols && libUI.vcols[side] && libUI.vcols[side].slugs) || (col ? [...col.querySelectorAll(".lbs-lib-film")].map((r) => r.dataset.slug) : []);
+      const slugs = ((libUI.keys && libUI.keys.right) || []).flatMap(slugsOf);
       if (!slugs.length) return;
       e.preventDefault();
-      libUI.msel = new Map(slugs.map((x) => [x, lib.names.get(x) || x]));
+      libUI.msel = new Map(withNames(slugs));
       libUI.sel = null;
       return renderLibrary();
     }
