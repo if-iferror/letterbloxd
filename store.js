@@ -20,9 +20,8 @@
  * and new folders are "Mine" and live in this browser; "Community" is the
  * house placement until shared voting exists.
  *
- * Main collection = Horror's top 9,360 by Letterboxd popularity (about 1,000+
- * watches). Everything comes from Letterboxd's browse pages, read once a week
- * and kept in localStorage. Posters load as you walk up to them.
+ * The films are the catalogue's (data/catalogue.json, made by the Catalogue
+ * builder from Letterboxd's own lists). Posters load as you walk up to them.
  */
 (() => {
   "use strict";
@@ -30,13 +29,8 @@
   window.__lbniStore = true;
 
   const NS = "lbni";
-  const CACHE_KEY = `${NS}:store:horror:v2`;
-  const OLD_KEYS = [`${NS}:store:horror:v1`];
   const POSTER_KEY = `${NS}:store:posters`;
-  const CACHE_MS = 7 * 864e5;
   const PER_PAGE = 72;
-  const MAIN_PAGES = 130; // ranks 1-9,360
-  const MAIN_COUNT = 9360; // the Main collection's films (used before the catalogue)
 
   /* ---------------- the floor plan ---------------- */
 
@@ -121,95 +115,26 @@
     };
     return (fn) => new Promise((ok, fail) => { queue.push({ fn, ok, fail }); next(); });
   }
-  const pageLimit = limiter(8);
   const posterLimit = limiter(6);
 
-  /* ---------------- reading Letterboxd ---------------- */
-
-  // One page of a browse query, in popularity order: [{ slug, name }]
-  async function readPage(path, page, sort = "by/popular") {
-    const url = `/csi/films/films-browser-list/${path}/${sort ? sort + "/" : ""}${page > 1 ? `page/${page}/` : ""}?esiAllowFilters=false`;
-    let res;
-    for (let tries = 0; tries < 3; tries++) {
-      res = await pageLimit(() => fetch(url, { credentials: "include" }));
-      if (res.ok || res.status === 404) break;
-      await new Promise((r) => setTimeout(r, 800 * (tries + 1)));
+  // The store's files on GitHub. It answers 503 now and then, for seconds at a
+  // time: ask again, a little later each time. (404: there's no such file.)
+  const DATA = "https://raw.githubusercontent.com/if-iferror/letterbloxd/dev/data/";
+  async function getData(file, opts) {
+    for (let n = 0; n < 7; n++) {
+      if (n) await new Promise((go) => setTimeout(go, 250 * 2 ** n)); // (half a second, 1, 2, 4, 8, 16)
+      const r = await fetch(DATA + file, opts).catch(() => null);
+      if (r && r.status === 404) return null;
+      const j = r && r.ok && (await r.json().catch(() => null));
+      if (j) return j;
+      const p = n && root && $(".lbs-loading p", root);
+      if (p) p.textContent = "GitHub isn’t answering yet. Trying again…";
     }
-    if (!res.ok) throw new Error(`Letterboxd answered ${res.status}`);
-    const doc = new DOMParser().parseFromString(await res.text(), "text/html");
-    return [...doc.querySelectorAll("[data-item-slug]")].map((el) => ({
-      slug: el.dataset.itemSlug,
-      name: el.dataset.itemName || el.dataset.itemFullDisplayName || el.dataset.itemSlug,
-    }));
-  }
-
-  // Every Main-collection film in a query. Same popularity order as the Main
-  // list, so Main films always come first: stop at the first page with none.
-  async function readMembers(q, index, tick) {
-    const got = [];
-    for (let p = 1; p <= 80; p++) {
-      const list = await readPage(q, p);
-      const hits = list.map((f) => index.get(f.slug)).filter((i) => i != null);
-      got.push(...hits);
-      tick(p);
-      if (!hits.length || list.length < PER_PAGE) break;
-    }
-    return got;
-  }
-
-  /* ---------------- building the stock list ---------------- */
-
-  let stock = null; // { v, at, films: [[slug, name]], aisles: { id: [i] }, tags: { id: [i] }, front: [[slug, name]] }
-  let building = null;
-
-  function loadStock() {
-    OLD_KEYS.forEach((k) => { try { localStorage.removeItem(k); } catch {} });
-    const s = readJSON(CACHE_KEY, null);
-    if (s && s.v === 2 && Date.now() - s.at < CACHE_MS && Array.isArray(s.films)) return s;
     return null;
   }
 
-  function buildStock(onProgress) {
-    if (building) return building;
-    building = (async () => {
-      let done = 0;
-      let total = MAIN_PAGES + AISLES.length * 3 + TAGS.length * 4; // a guess, refined as we go
-      const tick = (p) => {
-        done++;
-        if (p > 3) total++;
-        onProgress && onProgress(Math.min(done / total, 0.99));
-      };
-
-      // 1. The Main collection: Horror's top 130 pages by popularity.
-      const pages = await Promise.all(Array.from({ length: MAIN_PAGES }, (_, i) => readPage("genre/horror", i + 1).then((l) => { tick(0); return l; })));
-      const films = [];
-      const index = new Map();
-      for (const film of pages.flat()) {
-        if (index.has(film.slug)) continue;
-        index.set(film.slug, films.length);
-        films.push([film.slug, film.name]);
-      }
-
-      // 2. Aisles and tags, all at once.
-      const [aisleLists, tagLists, front] = await Promise.all([
-        Promise.all(AISLES.map((a) => readMembers(a.q, index, tick))),
-        Promise.all(TAGS.map((t) => readMembers(t.q, index, tick))),
-        readPage("popular/this/week/genre/horror", 1, "").catch(() => []),
-      ]);
-
-      // 3. One aisle per film: the most specific wins.
-      const aisles = oneAisleEach(Object.fromEntries(AISLES.map((a, n) => [a.id, aisleLists[n]])), films.map((_, i) => i));
-
-      const tags = {};
-      TAGS.forEach((t, n) => { (tags[t.id] = tags[t.id] || []).push(...tagLists[n]); });
-
-      const s = { v: 2, at: Date.now(), films, aisles, tags, front: front.slice(0, 15).map((f) => [f.slug, f.name]) };
-      writeJSON(CACHE_KEY, s);
-      onProgress && onProgress(1);
-      return s;
-    })().finally(() => { building = null; });
-    return building;
-  }
+  // What's in stock: { v, at, films: [[slug, name]], aisles: { id: [i] }, tags: { id: [i] }, front: [[slug, name]] }
+  let stock = null;
 
   /* ---------------- filing ---------------- */
 
@@ -424,7 +349,6 @@
    * each section's shape. Published as a static file (data/house-horror.json).
    * A moderator's unpublished edits stay in this browser until downloaded. */
   const HOUSE_KEY = `${NS}:store:house:v1`;
-  const HOUSE_FILE = "https://raw.githubusercontent.com/if-iferror/letterbloxd/dev/data/house-horror.json";
   // index: a section's hand-made order (slugs); sort: each section's default
   // order ("title" | "year" | "index"); held: films taken off the wall into
   // the moderator's workspace.
@@ -499,14 +423,15 @@
     mergedNote = `Merged your shelves into one store: ${fmt(Object.keys(H.place).length)} films placed.`;
   }
   let mergedNote = "";
-  // Films kept out of the store: the ones you've removed, those off Letterboxd,
-  // and a banned studio's (as the catalogue credits them), bar any you've filed.
+  // Films kept out of the store: the ones you've removed, those off Letterboxd, and
+  // a banned studio's or director's (as the catalogue credits them), bar any you've filed.
   let banned = {}; // (their films: looked up once per catalogue and list of bans)
   function keptOut(H = house()) {
     const C = catalogue || {}, out = new Set([...Object.keys(H.removed || {}), ...(C.gone || [])]), key = (H.bans || []).join("\n");
     if (banned.C !== C || banned.key !== key) {
-      const ks = new Set((H.bans || []).map((name) => (C.co || []).indexOf(name)));
-      banned = { C, key, films: key && C.fco ? C.films.filter((f, i) => C.fco[i] && C.fco[i].some((k) => ks.has(k))).map(([x]) => x) : [] };
+      const at = (list) => new Set((H.bans || []).map((name) => (list || []).indexOf(name))), ks = at(C.co), ds = at(C.people);
+      const by = (nums, set) => !!nums && nums.some((n) => set.has(n));
+      banned = { C, key, films: key && C.films ? C.films.filter((f, i) => by(C.fco && C.fco[i], ks) || by(C.info && C.info[i] && C.info[i][4], ds)).map(([x]) => x) : [] };
     }
     for (const x of banned.films) if (!H.place[x]) out.add(x);
     return out;
@@ -539,10 +464,7 @@
   function loadSharedHouse() {
     if (houseShared) return;
     houseShared = blankHouse();
-    fetch(HOUSE_FILE, { cache: "no-cache" })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((j) => { if (j) { houseShared = fullHouse(j); if (!houseLocal && root && !root.hidden && stock) refresh(); } })
-      .catch(() => {});
+    getData("house-horror.json", { cache: "no-cache" }).then((j) => { if (j) { houseShared = fullHouse(j); if (!houseLocal && root && !root.hidden && stock) refresh(); } });
   }
 
   // Every edit goes through here: snapshot for undo, apply, save, redraw.
@@ -599,18 +521,13 @@
   /* ---------------- the catalogue ----------------
    * Every popular film with its genres, countries, languages and themes,
    * built by the Catalogue builder and published as data/catalogue.json.
-   * When it's there the store reads it instead of scraping Letterboxd:
    * Horror's aisles come from its lists, and every other film starts in its
    * home genre's Everything Else. */
-  const CAT_FILE = "https://raw.githubusercontent.com/if-iferror/letterbloxd/dev/data/catalogue.json";
   let catalogue = null; // { films: [[slug, name, rating]], lists: Map(key -> { name, set }) }
   let catState = "idle"; // idle | loading | ready | none
-  function loadCatalogue() {
+  async function loadCatalogue() {
     catState = "loading";
-    return fetch(CAT_FILE)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((j) => { if (!useCatalogue(j)) catState = "none"; })
-      .catch(() => { catState = "none"; });
+    if (!useCatalogue(await getData("catalogue.json"))) catState = "none";
   }
   function readCatalogue(j) {
     if (!j || !Array.isArray(j.films)) return null;
@@ -937,6 +854,9 @@
     if (p.genre === UNCAT) return ["Uncategorized"];
     return [p.genre, p.cat, p.sub, p.niche].filter(Boolean).map(nameOf);
   }
+  // Where a folder is, or a film: from its genre down, less any "General".
+  const fullPath = (id) => pathOf(id).filter((x, k) => !k || x !== "General").join(" › ");
+  const whereIs = (slug) => (lib.place.has(slug) ? fullPath(lib.place.get(slug)) : "Not in the store");
   // A drop on a genre files under its Everything Else; on a category, under General.
   function landingSub(id) {
     if (id === UNCAT || id === UNCAT_CAT) return UNCAT_SUB;
@@ -1054,13 +974,13 @@
 
   function render() {
     if (catState === "idle") {
-      Promise.all([loadCatalogue(), loadSaved(), loadRules()]).then(() => {
+      loadRules();
+      Promise.all([loadCatalogue(), loadSaved()]).then(() => {
         if (catalogue) { followRenames(); stock = stockFromCatalogue(); defaults = null; lib = null; }
         if (root && !root.hidden) render();
         if (mergedNote) { setTimeout(() => toast(mergedNote), 800); mergedNote = ""; }
       });
     }
-    if (catState !== "loading") stock = stock || loadStock();
     root.classList.toggle("lbs-nodates", !!mine.noDates);
     root.innerHTML =
       `<header class="lbs-top">` +
@@ -1088,27 +1008,8 @@
       return;
     }
 
-    const box = h("div", "lbs-loading", `<div class="lbs-meter"><i></i></div><p>Stocking the shelves: reading Horror's top ${fmt(MAIN_COUNT)} films from Letterboxd and sorting them into categories. This happens once a week and takes about a minute.</p>`);
-    hall.append(box);
-    buildStock((f) => {
-      const i = $(".lbs-meter i", root);
-      if (i) i.style.width = `${Math.round(f * 100)}%`;
-    })
-      .then((s) => { stock = s; defaults = null; if (root && !root.hidden) render(); })
-      .catch((err) => {
-        box.innerHTML = `<p>Couldn't stock the shelves (${esc(err.message)}). <button type="button" class="lbs-retry" data-act="retry">Try again</button></p>`;
-      });
+    hall.append(h("div", "lbs-loading", `<p>GitHub isn’t answering, so the films didn’t load. <button type="button" class="lbs-retry" data-act="retry">Try again</button></p>`));
   }
-
-
-
-
-
-
-
-
-
-
 
   /* ---------------- the hall ---------------- */
 
@@ -2061,7 +1962,7 @@
     return null;
   }
   // Published indexes: the first Horror run, then the whole catalogue.
-  const LOGO_FILES = ["horror-logos.json", "logos.json"].map((f) => `https://raw.githubusercontent.com/if-iferror/letterbloxd/dev/data/${f}`);
+  const LOGO_FILES = ["horror-logos.json", "logos.json"];
   const LOGO_DB_KEY = "logos:v1";
   const TMDB_IMG = "https://image.tmdb.org/t/p/";
   const LOGO_Z = 0.7; // logos appear from this zoom in
@@ -2109,7 +2010,7 @@
   function loadSharedLogos() {
     if (logoShared) return logoSharedReady;
     logoShared = {};
-    return (logoSharedReady = Promise.all(LOGO_FILES.map((u) => fetch(u, { cache: "no-cache" }).then((r) => (r.ok ? r.json() : null)).catch(() => null)))
+    return (logoSharedReady = Promise.all(LOGO_FILES.map((f) => getData(f, { cache: "no-cache" })))
       .then((js) => {
         const films = Object.assign({}, ...js.map((j) => (j && j.films) || {}));
         if (Object.keys(films).length) { logoShared = films; drawSoon(); renderStagePath(); }
@@ -3763,7 +3664,7 @@
     const cached = posterCache.get(f.slug);
     tip.innerHTML =
       `<img src="${cached ? esc(cached[0]) : EMPTY}" alt="" width="70" height="105">` +
-      `<div><b>${esc(titleOf(f.name))}</b><span>${f.year || ""}</span><small>${esc(pathOf(f.sub).join(" › "))}</small>${frFor(f.slug) ? `<small class="-fr">Franchise · ${esc(frFor(f.slug).name)}</small>` : ""}` +
+      `<div><b>${esc(titleOf(f.name))}</b><span>${f.year || ""}</span><small>${esc(fullPath(f.sub))}</small>${frFor(f.slug) ? `<small class="-fr">Franchise · ${esc(frFor(f.slug).name)}</small>` : ""}` +
       `<a href="/film/${esc(f.slug)}/" target="_blank" rel="noopener">Open on Letterboxd ↗</a><em>Drag to a folder to re-file${logoEntry(f.slug)?.[0] ? " · right-click for other logos" : ""}</em></div>`;
     if (!cached) posterFor(f.slug).then(([u]) => { const im = tip.querySelector("img"); if (im && wall.hover === i) corsSrc(im, u); }).catch(() => {});
     const st = $(".lbs-stage", root).getBoundingClientRect();
@@ -3975,7 +3876,6 @@
     ui.details.set(slug, p);
     return p;
   }
-  const whereIs = (slug) => { const sub = lib.place.get(slug); return sub && lib.subs.has(sub) ? pathOf(sub) : null; };
   const filmActs = (slug, name, extra = "") => {
     const a = (act, label, cls = "") => `<button type="button" class="lbs-fact ${cls}" data-act="${act}" data-slug="${esc(slug)}" data-name="${esc(name)}">${label}</button>`;
     if (!lib.place.has(slug)) {
@@ -4109,7 +4009,7 @@
   function folderList() {
     if (folderNames && folderNames.lib === lib) return folderNames.list;
     const ids = [...lib.genres.keys(), ...lib.cats.keys(), ...lib.subs.keys()].filter((id) => id !== UNCAT && id !== UNCAT_CAT && !isGeneral(id) && !/\/rest$/.test(id));
-    const list = ids.map((id) => { const path = pathOf(id).join(" › "); return { id, path, low: path.toLowerCase(), name: nameOf(id).toLowerCase() }; });
+    const list = ids.map((id) => { const path = fullPath(id); return { id, path, low: path.toLowerCase(), name: nameOf(id).toLowerCase() }; });
     folderNames = { lib, list };
     return list;
   }
@@ -4128,17 +4028,13 @@
     const hits = folderHits(inp.value);
     box.innerHTML = hits.map((f, k) => `<button type="button" class="${k ? "" : "-on"}" data-act="sort-to" data-id="${esc(f.id)}">${esc(f.path)}</button>`).join("") || (inp.value.trim() ? `<p>No folder by that name.</p>` : "");
   }
-  // Short name for a folder: its last two levels that aren't "General"
-  // (Horror › General › General is just Horror).
-  const cleanPath = (id) => pathOf(id).filter((x, k) => !k || x !== "General");
-  const shortPath = (id) => cleanPath(id).slice(-2).join(" › "), fullPath = (id) => cleanPath(id).join(" › ");
   const pct = (p) => Math.min(99, Math.round(p * 100));
   // A film's star and, with Scores on (or `always`), its score. key: see slugsOf.
   function marksHTML(key, always) {
     const xs = slugsOf(key), at = xs.length && lib.place.get(xs[0]);
     if (!at || !toHouse()) return "";
     const on = xs.every(isStar), s = (always || lv.scores) && scoreOf(key), b = s && s.best;
-    const tip = s && `${s.stars == null ? "The catalogue doesn’t know this film yet." : at === UNCAT_SUB ? "Not filed yet." : s.p == null ? `This folder needs ${rules.least} starred films besides it to score by, and has ${s.stars}.` : b ? "" : "No folder fits it better."}${b ? ` ${shortPath(b[0])} ${at === UNCAT_SUB ? "fits best" : "fits better"} (${pct(b[1])}).` : ""}`.trim();
+    const tip = s && `${s.stars == null ? "The catalogue doesn’t know this film yet." : at === UNCAT_SUB ? "Not filed yet." : s.p == null ? `This folder needs ${rules.least} starred films besides it to score by, and has ${s.stars}.` : b ? "" : "No folder fits it better."}${b ? ` ${fullPath(b[0])} ${at === UNCAT_SUB ? "fits best" : "fits better"} (${pct(b[1])}).` : ""}`.trim();
     return `<span class="lbs-marks">` +
       (s ? `<button type="button" class="lbs-score${s.p == null ? " -none" : b ? " -off" : s.p < 0.7 ? " -mid" : ""}" data-act="score" data-key="${esc(key)}" title="${esc(tip)}">${s.p == null ? "–" : pct(s.p)}</button>` : "") +
       (at === UNCAT_SUB ? "" : `<button type="button" class="lbs-star${on ? " -on" : ""}" data-act="star" data-key="${esc(key)}" aria-pressed="${on}" aria-label="Star" title="${on ? "Definitely belongs here: the scores learn from it. Click to unstar." : "Star it: it definitely belongs here"}">${on ? "★" : "☆"}</button>`) +
@@ -4149,17 +4045,17 @@
     const xs = slugs.filter((x) => (lib.place.get(x) || UNCAT_SUB) !== UNCAT_SUB && isStar(x) !== on);
     if (!xs.length) return;
     const what = callThem(withNames(xs));
-    houseEdit(on ? `★ ${what}: definitely ${shortPath(lib.place.get(xs[0]))}${new Set(xs.map((x) => lib.place.get(x))).size > 1 ? " (each in its own folder)" : ""}.` : `Unstarred ${what}.`, (H) => { for (const x of xs) H.place[x] = spot(lib.place.get(x), lib.names.get(x) || x, on); });
+    houseEdit(on ? `★ ${what}: definitely ${fullPath(lib.place.get(xs[0]))}${new Set(xs.map((x) => lib.place.get(x))).size > 1 ? " (each in its own folder)" : ""}.` : `Unstarred ${what}.`, (H) => { for (const x of xs) H.place[x] = spot(lib.place.get(x), lib.names.get(x) || x, on); });
   }
   // Where it is, and the folders that fit it best besides, with scores and why.
   function placeHTML(slug) {
-    const path = whereIs(slug), here = lib.place.get(slug);
-    const where = `<p class="lbs-fwhere">${path ? (here === UNCAT_SUB ? "In the <b>Uncategorized</b> pile" : `On the shelf in <b>${esc(fullPath(here))}</b>`) : "Not in the store yet"}${marksHTML(slug, true)}${frBadge(slug)}</p>`;
-    if (!path) return where;
+    const here = lib.place.get(slug);
+    const where = `<p class="lbs-fwhere">${!here ? "Not in the store yet" : here === UNCAT_SUB ? "In the <b>Uncategorized</b> pile" : `On the shelf in <b>${esc(fullPath(here))}</b>`}${marksHTML(slug, true)}${frBadge(slug)}</p>`;
+    if (!here) return where;
     const { best } = fitOf(slug), sug = best.filter(([id, p]) => id !== here && p >= 0.02).slice(0, 3), next = queueNext(slug);
     return (
       where + `<div class="lbs-sort"><h4>Where it goes</h4>` +
-      (sug.map(([id, p], k) => `<button type="button" class="lbs-sort-go" data-act="sort-to" data-id="${esc(id)}" data-k="${k + 1}" title="${esc(fullPath(id))}"><kbd>${k + 1}</kbd><b>${esc(shortPath(id))}</b><em>${pct(p)}</em><small>${esc(whyFits(slug, id))}</small></button>`).join("") ||
+      (sug.map(([id, p], k) => `<button type="button" class="lbs-sort-go" data-act="sort-to" data-id="${esc(id)}" data-k="${k + 1}" title="${esc(fullPath(id))}"><kbd>${k + 1}</kbd><b>${esc(fullPath(id))}</b><em>${pct(p)}</em><small>${esc(whyFits(slug, id))}</small></button>`).join("") ||
         `<p class="lbs-sort-none">${!rules ? "The rulebook didn’t load, so there’s nothing to score by." : best.length ? "No other folder comes close." : "The catalogue doesn’t know this film: pick a folder."}</p>`) +
       `<label class="lbs-sort-find">${ICON_SEARCH}<input type="search" class="lbs-sort-q" placeholder="Another folder… (F)" autocomplete="off" spellcheck="false"></label><div class="lbs-sort-hits"></div>` +
       (next ? `<button type="button" class="lbs-sort-skip" data-act="sort-skip">Skip to ${esc(titleOf(next[1]))} <kbd>N</kbd></button>` : "") +
@@ -4171,16 +4067,13 @@
   function bearingsHTML(slug, det) {
     const F = buildFacts(), i = F && F.idx.get(slug);
     const names = (g) => (i != null && g && g.per[i] ? g.per[i].map((n) => g.names[n]) : []);
-    const genres = i != null ? GENRES.filter((_, b) => F.genre[i] & (1 << b)).map(([, n]) => n) : det.genres || [];
+    const genres = det.genres && det.genres.length ? det.genres : i != null ? GENRES.filter((_, b) => F.genre[i] & (1 << b)).map(([, n]) => n) : [];
     const chips = [...genres.map((t) => ["-genre", t]), ...(det.minis || []).map((t) => ["", t]), ...names(F && F.tags).slice(0, 6).map((t) => ["-tag", t]), ...names(F && F.origin).slice(0, 2).map((t) => ["-where", t])];
     const sim = (det.similar || []).slice(0, 6);
     return (
       (chips.length ? `<p class="lbs-fchips">${chips.map(([c, t]) => `<span class="${c}">${esc(t)}</span>`).join("")}</p>` : "") +
       (sim.length
-        ? `<div class="lbs-sim"><h4>Similar on Letterboxd</h4><div>${sim.map(([s, n]) => {
-            const p = lib.place.has(s) ? cleanPath(lib.place.get(s)) : ["Not in the store"];
-            return `<button type="button" class="lbs-sim-film" data-act="f-similar" data-slug="${esc(s)}" data-name="${esc(n)}" title="${esc(n)} · ${esc(p.join(" › "))}"><img data-poster="${esc(s)}" alt=""><span><b>${esc(titleOf(n))}</b><small>${esc([...new Set([p[0], p[p.length - 1]])].join(" › "))}</small></span></button>`;
-          }).join("")}</div></div>`
+        ? `<div class="lbs-sim"><h4>Similar on Letterboxd</h4><div>${sim.map(([s, n]) => `<button type="button" class="lbs-sim-film" data-act="f-similar" data-slug="${esc(s)}" data-name="${esc(n)}" title="${esc(n)} · ${esc(whereIs(s))}"><img data-poster="${esc(s)}" alt=""><span><b>${esc(titleOf(n))}</b><small>${esc(whereIs(s))}</small></span></button>`).join("")}</div></div>`
         : "")
     );
   }
@@ -4487,7 +4380,7 @@
   }
   /* A list of moves made outside the store: { title, cats, subs, names, drop,
    * meanings, moves: [[to, from, [slug], star?]], ban: { slug: name }, bans:
-   * [studio] }, all optional. A film moves only if it's still in
+   * [studio or director] }, all optional. A film moves only if it's still in
    * `from`: one you've starred, moved or picked up since stays where you put it.
    * With star, it's starred there (from and to the same: starred where it is).
    * One edit, so one Undo. */
@@ -4507,8 +4400,8 @@
     const out = Object.entries(d.ban || {}).map(([s, n]) => [Object.hasOwn(was, s) ? was[s] : s, n]).filter(([x]) => lib.place.has(x)), bans = (d.bans || []).filter((n) => !house().bans.includes(n));
     if (!go.size && !told.length && !fresh.length && !named.length && !out.length && !bans.length) return toast(`${d.title}: nothing left to do.`);
     const moving = [...go.values()].filter((x) => x[2]).length, starring = go.size - moving;
-    const list = (l) => l.join(", ").replace(/, ([^,]*)$/, " and $1"), banning = (out.length || bans.length) && `ban ${list([out.length && plural(out.length, "film"), bans.length && `everything new from ${list(bans)}`].filter(Boolean))}`;
-    const does = [banning, moving && `move ${plural(moving, "film")}`, starring && `star ${plural(starring, "film")} where ${starring === 1 ? "it is" : "they are"}`, fresh.length && `add ${plural(fresh.length, "folder")}`, named.length && `rename ${plural(named.length, "folder")}`, told.length && `note what ${plural(told.length, "folder")} ${told.length === 1 ? "stands" : "stand"} for, for the scores`].filter(Boolean).join(", ").replace(/, ([^,]*(?:, for the scores)?)$/, " and $1");
+    const list = (l) => (l.length > 1 ? `${l.slice(0, -1).join(", ")} and ${l[l.length - 1]}` : l.join("")), banning = (out.length || bans.length) && `ban ${list([out.length && plural(out.length, "film"), bans.length && `everything new from ${list(bans)}`].filter(Boolean))}`;
+    const does = list([banning, moving && `move ${plural(moving, "film")}`, starring && `star ${plural(starring, "film")} where ${starring === 1 ? "it is" : "they are"}`, fresh.length && `add ${plural(fresh.length, "folder")}`, named.length && `rename ${plural(named.length, "folder")}`, told.length && `note what ${plural(told.length, "folder")} ${told.length === 1 ? "stands" : "stand"} for, for the scores`].filter(Boolean));
     ask(
       `<b>${esc(d.title)}</b>: ${does}?` + (stay ? `<br><small>${fmt(stay)} you’ve starred, moved or picked up since will stay as they are.</small>` : ""),
       () => houseEdit(`${d.title}: ${moving ? `moved ${plural(moving, "film")}` : starring ? `starred ${plural(starring, "film")}` : banning ? `banned ${plural(out.length, "film")}` : "noted"}.`, (H) => {
@@ -5592,9 +5485,9 @@
    * and what a folder means before it has stars to go by is the plan's
    * (meanings, which come in with a list of moves or stars). The store never
    * changes either: see tools/recalibrate.js. */
-  const RULE_FILE = CAT_FILE.replace("catalogue", "rulebook");
   let rules = null;
-  const loadRules = () => fetch(RULE_FILE, { cache: "no-cache" }).then((r) => (r.ok ? r.json() : null)).then((j) => { rules = j; }).catch(() => {});
+  // (the store opens without it if it's late: only the scores wait)
+  const loadRules = async () => { rules = await getData("rulebook.json", { cache: "no-cache" }); if (rules && lib && root && !root.hidden) refresh(); };
 
   // A star: "this DEFINITELY counts toward the criteria". It's the third part
   // of a film's placement, and holds only while the film sits there.
@@ -6412,7 +6305,7 @@
       `<ol class="lbs-fr-list">` +
       fr.films.map(([s, n], i) => {
         const sec = filmSection(s), home = filmSection(fr.films[0][0]);
-        return `<li data-i="${i}"${i && sec && sec !== home ? ' class="-other"' : ""}><img data-poster="${esc(s)}" alt="" draggable="false"><b>${i + 1}</b>${yearOf(n) ? `<i>${yearOf(n)}</i>` : ""}<span>${esc(titleOf(n))}<small>${sec ? esc(nameOf(sec)) : ""}${i && sec && sec !== home ? ` · moves to ${esc(nameOf(home))}` : ""}</small></span><button type="button" data-act="fr-drop" data-i="${i}" aria-label="Remove">${ICON_CLOSE}</button></li>`;
+        return `<li data-i="${i}"${i && sec && sec !== home ? ' class="-other"' : ""}><img data-poster="${esc(s)}" alt="" draggable="false"><b>${i + 1}</b>${yearOf(n) ? `<i>${yearOf(n)}</i>` : ""}<span>${esc(titleOf(n))}<small>${sec ? esc(fullPath(sec)) : ""}${i && sec && sec !== home ? ` · moves to ${esc(fullPath(home))}` : ""}</small></span><button type="button" data-act="fr-drop" data-i="${i}" aria-label="Remove">${ICON_CLOSE}</button></li>`;
       }).join("") +
       `</ol>` +
       `<label class="lbs-fr-find">${ICON_SEARCH}<input type="search" class="lbs-fr-q" placeholder="Add a film from anywhere in the store…" autocomplete="off"></label><ul class="lbs-fr-results" hidden></ul>` +
@@ -6457,7 +6350,7 @@
     }
     hits.sort((a, b) => a[0] - b[0]);
     list.innerHTML = hits.length
-      ? hits.slice(0, 10).map(([, s, n, sec]) => `<li data-act="fr-add" data-slug="${esc(s)}" data-name="${esc(n)}"${sec && sec !== home ? ' class="-other"' : ""}><b>${esc(titleOf(n))}</b> <span>${yearOf(n) || ""}</span><small>${sec ? esc(nameOf(sec)) : ""}${sec && sec !== home ? " · other section" : ""}</small></li>`).join("")
+      ? hits.slice(0, 10).map(([, s, n, sec]) => `<li data-act="fr-add" data-slug="${esc(s)}" data-name="${esc(n)}"${sec && sec !== home ? ' class="-other"' : ""}><b>${esc(titleOf(n))}</b> <span>${yearOf(n) || ""}</span><small>${sec ? esc(fullPath(sec)) : ""}${sec && sec !== home ? " · other section" : ""}</small></li>`).join("")
       : `<li class="-none">No store films match.</li>`;
     list.hidden = false;
   }
@@ -6599,7 +6492,7 @@
   function browseDrop(films, t) {
     const from = filmSection(films[0][0]);
     if (t.same) { releaseFilms(films); return toast(`${callThem(films)} ${films.length === 1 ? "is" : "are"} back on the shelf.`); }
-    ask(films.length === 1 ? `This is not the movie's original category${from ? ` (${esc(nameOf(from))})` : ""}. Change it to <b>${esc(nameOf(t.cid))}</b>?` : `Move <b>${esc(callThem(films))}</b> to <b>${esc(nameOf(t.cid))}</b>?`, () => moveFilms(films, t.sub || `${t.cid}/general`, { hand: true }));
+    ask(films.length === 1 ? `This is not the movie's original category${from ? ` (${esc(fullPath(from))})` : ""}. Change it to <b>${esc(fullPath(t.cid))}</b>?` : `Move <b>${esc(callThem(films))}</b> to <b>${esc(fullPath(t.cid))}</b>?`, () => moveFilms(films, t.sub || `${t.cid}/general`, { hand: true }));
   }
 
   // The search box: matches as you type, in the store first, then all of Letterboxd.
@@ -6662,22 +6555,21 @@
       if (local.length > 400) break;
     }
     local.sort((a, b) => a[0] - b[0]);
-    const where = (path) => (path[0] === "Uncategorized" ? "Uncategorized" : path.slice(1).join(" › "));
-    const item = (slug, name, inStore, sub) => {
-      const path = inStore ? whereIs(slug) : null;
-      return `<li data-act="find-pick" data-slug="${esc(slug)}" data-name="${esc(name)}"${sub ? ' class="-sub"' : ""}><img data-poster="${esc(slug)}" alt=""><div><b>${esc(titleOf(name))}</b> <span>${yearOf(name) || ""}</span><small>${path ? esc(where(path)) : "Not in the store"}</small>${inStore && !sub ? frBadge(slug) : ""}</div>${path ? "" : ONE_STORE ? `<button type="button" class="lbs-find-req" data-act="f-addstore" data-slug="${esc(slug)}" data-name="${esc(name)}">Add to store…</button>` : `<button type="button" class="lbs-find-req" data-act="req-add" data-slug="${esc(slug)}" data-name="${esc(name)}">Request addition</button>`}</li>`;
+    const item = (slug, name, sub) => {
+      const has = lib.place.has(slug);
+      return `<li data-act="find-pick" data-slug="${esc(slug)}" data-name="${esc(name)}"${sub ? ' class="-sub"' : ""}><img data-poster="${esc(slug)}" alt=""><div><b>${esc(titleOf(name))}</b> <span>${yearOf(name) || ""}</span><small>${esc(whereIs(slug))}</small>${has && !sub ? frBadge(slug) : ""}</div>${has ? "" : ONE_STORE ? `<button type="button" class="lbs-find-req" data-act="f-addstore" data-slug="${esc(slug)}" data-name="${esc(name)}">Add to store…</button>` : `<button type="button" class="lbs-find-req" data-act="req-add" data-slug="${esc(slug)}" data-name="${esc(name)}">Request addition</button>`}</li>`;
     };
     // Franchises whose name matches, each with its matching films beneath it.
     const frHits = Object.entries(lib.frs || {}).filter(([, f]) => f.name.toLowerCase().includes(nq)).slice(0, 4);
-    const frItem = ([fid, f]) => `<li class="-fr" data-act="fr-open" data-fr="${esc(fid)}"><img data-poster="${esc(f.films[0][0])}" alt=""><div><b>${esc(f.name)}</b> <span>Franchise · ${f.films.length} films</span><small>${esc(where(whereIs(f.films[0][0]) || []))}</small></div><button type="button" class="lbs-find-req" data-act="fr-open" data-fr="${esc(fid)}">View</button></li>`;
+    const frItem = ([fid, f]) => `<li class="-fr" data-act="fr-open" data-fr="${esc(fid)}"><img data-poster="${esc(f.films[0][0])}" alt=""><div><b>${esc(f.name)}</b> <span>Franchise · ${f.films.length} films</span><small>${esc(whereIs(f.films[0][0]))}</small></div><button type="button" class="lbs-find-req" data-act="fr-open" data-fr="${esc(fid)}">View</button></li>`;
     const top = local.slice(0, 8);
     const used = new Set();
     let html = whoSearch(nq).map((it) => `<li class="-who" data-act="find-who" data-k="${esc(it.k)}"><span class="lbs-who-ico">${it.kind === "Studio" || it.kind === "Company" ? "🎬" : esc(it.name.split(/\s+/).map((w) => w[0]).slice(0, 2).join(""))}</span><div><b>${esc(it.name)}</b> <span>${it.kind} · ${plural(it.n, "film")}</span><small>Show in the Library list</small></div></li>`).join("");
     for (const h of frHits) {
       html += frItem(h);
-      for (const [, sl, nm] of top) if (lib.frOf.get(sl) === h[0]) { html += item(sl, nm, true, true); used.add(sl); }
+      for (const [, sl, nm] of top) if (lib.frOf.get(sl) === h[0]) { html += item(sl, nm, true); used.add(sl); }
     }
-    html += top.filter(([, sl]) => !used.has(sl)).map(([, sl, nm]) => item(sl, nm, true)).join("");
+    html += top.filter(([, sl]) => !used.has(sl)).map(([, sl, nm]) => item(sl, nm)).join("");
     list.innerHTML = (html || `<li class="-none">Nothing in the store matches yet.</li>`) + `<li class="-more">Searching all of Letterboxd…</li>`;
     list.hidden = false;
     fillPosters(list, false);
@@ -6692,19 +6584,18 @@
       } catch {}
       if (seq !== ui.findSeq) return;
       const m = list.querySelector(".-more");
-      if (m) m.outerHTML = more.length ? `<li class="-head">All of Letterboxd</li>` + more.map(([s, n]) => item(s, n, lib.place.has(s))).join("") : "";
+      if (m) m.outerHTML = more.length ? `<li class="-head">All of Letterboxd</li>` + more.map(([s, n]) => item(s, n)).join("") : "";
       fillPosters(list, false);
     }, 200);
   }
   function showCard(slug, name, openReq) {
     const card = $(".lbs-card", root);
     $(".lbs-find-list", root).hidden = true;
-    const path = whereIs(slug);
     card.innerHTML =
       `<button type="button" class="lbs-card-x" data-act="card-close" aria-label="Close">${ICON_CLOSE}</button>` +
       `<div class="lbs-card-body"><button type="button" class="lbs-card-poster" data-act="f-open" data-slug="${esc(slug)}" data-name="${esc(name)}"><img data-poster="${esc(slug)}" alt=""></button>` +
       `<div><b>${esc(titleOf(name))}</b> <span>${yearOf(name) || ""}</span>` +
-      `<p>${path ? `${esc(path[1] || "")}${path[2] ? ` › ${esc(path[2])}` : ""}` : "Not in the store yet"}</p>` +
+      `<p>${esc(whereIs(slug))}</p>` +
       `<button type="button" class="lbs-card-more" data-act="f-open" data-slug="${esc(slug)}" data-name="${esc(name)}">See the box and details</button></div></div>` +
       filmActs(slug, name);
     card.hidden = false;
@@ -6760,7 +6651,7 @@
       (placing
         ? `<div class="lbs-tray-tools"><span class="lbs-grabtype">Grab <button type="button" data-act="grab" data-v="one" class="${edit.grab === "one" ? "-on" : ""}">Individual</button><button type="button" data-act="grab" data-v="group" class="${edit.grab === "group" ? "-on" : ""}">Group</button></span>` +
           `<span><button type="button" data-act="w-auto">Auto-arrange</button><button type="button" data-act="w-clear">Everything down</button></span></div>` +
-          `<h4>Blocks to place <select class="lbs-tray-filter" aria-label="Show blocks from"><option value="">All categories</option>${[...new Set(list.map((pc) => pc.cat))].map((c) => `<option value="${esc(c)}"${edit.filter === c ? " selected" : ""}>${esc(roomGenres().length > 1 ? pathOf(c).join(" › ") : nameOf(c))}</option>`).join("")}</select></h4>` +
+          `<h4>Blocks to place <select class="lbs-tray-filter" aria-label="Show blocks from"><option value="">All categories</option>${[...new Set(list.map((pc) => pc.cat))].map((c) => `<option value="${esc(c)}"${edit.filter === c ? " selected" : ""}>${esc(fullPath(c))}</option>`).join("")}</select></h4>` +
           `<div class="lbs-tray-list">` +
           (list.length
             ? list.filter((pc) => !edit.filter || pc.cat === edit.filter).map((pc) => {
@@ -6953,7 +6844,7 @@
     let at = t.target ? order.indexOf(t.target) + (t.after ? 1 : 0) : order.length;
     if (at < 0) at = order.length;
     order.splice(at, 0, slug);
-    houseEdit(t.same ? `Moved ‘${titleOf(name)}’.` : `‘${titleOf(name)}’ → ${nameOf(cid)} ★`, (H) => {
+    houseEdit(t.same ? `Moved ‘${titleOf(name)}’.` : `‘${titleOf(name)}’ → ${fullPath(cid)} ★`, (H) => {
       H.held = H.held.filter(([x]) => x !== slug);
       if (!t.same) H.place[slug] = spot(t.sub || `${cid}/general`, name, 1);
       if ((H.sort[cid] || "title") === "index") H.index[cid] = order;
@@ -7569,8 +7460,8 @@
     if (at !== UNCAT_SUB && best.length && !top.some(([id]) => id === at)) top.push(best.find(([id]) => id === at) || [at, 0]);
     popMenu(
       `<b>${esc(key.startsWith("fr:") ? nameOf(key) : titleOf(lib.names.get(key) || key))}</b>` +
-      (s && s.p == null && s.stars != null && at !== UNCAT_SUB ? `<p>Not scored where it is: ${esc(shortPath(at))} needs ${rules.least} starred films besides it, and has ${s.stars}.</p>` : "") +
-      (top.map(([id, p]) => `<button type="button" role="menuitem" class="lbs-score-to" data-act="score-to" data-key="${esc(key)}" data-id="${esc(id)}"${id === at ? " disabled" : ""}><em>${pct(p)}</em><span>${esc(shortPath(id))}${id === at ? " <i>it’s here</i>" : ""}<small>${esc(whyFits(key, id))}</small></span></button>`).join("") || `<p>${rules ? "The catalogue doesn’t know this film, so there’s nothing to score." : "The rulebook didn’t load, so there’s nothing to score by."}</p>`),
+      (s && s.p == null && s.stars != null && at !== UNCAT_SUB ? `<p>Not scored where it is: ${esc(fullPath(at))} needs ${rules.least} starred films besides it, and has ${s.stars}.</p>` : "") +
+      (top.map(([id, p]) => `<button type="button" role="menuitem" class="lbs-score-to" data-act="score-to" data-key="${esc(key)}" data-id="${esc(id)}"${id === at ? " disabled" : ""}><em>${pct(p)}</em><span>${esc(fullPath(id))}${id === at ? " <i>it’s here</i>" : ""}<small>${esc(whyFits(key, id))}</small></span></button>`).join("") || `<p>${rules ? "The catalogue doesn’t know this film, so there’s nothing to score." : "The rulebook didn’t load, so there’s nothing to score by."}</p>`),
       r.left, r.bottom + 4
     );
   }
@@ -7855,7 +7746,7 @@
           // Keep the franchise builder's state; the question box is shared with it.
           const keep = ui.fr;
           ui.fr = null;
-          return ask(`‘${esc(titleOf(fn))}’ is in <b>${esc(nameOf(there))}</b>, not <b>${esc(nameOf(home))}</b>. Pull it into this franchise? It'll sit with the others in ${esc(nameOf(home))}.`, () => { ui.fr = keep; add(); }, "Yes, pull it in", () => { ui.fr = keep; renderFranchise(); });
+          return ask(`‘${esc(titleOf(fn))}’ is in <b>${esc(fullPath(there))}</b>, not <b>${esc(fullPath(home))}</b>. Pull it into this franchise? It'll sit with the others in ${esc(fullPath(home))}.`, () => { ui.fr = keep; add(); }, "Yes, pull it in", () => { ui.fr = keep; renderFranchise(); });
         }
         return add();
       }
@@ -7938,7 +7829,7 @@
       return renderLogoBuild();
     }
     if (act === "close") return leaveStore();
-    if (act === "retry") return render();
+    if (act === "retry") { catState = "idle"; return render(); }
     if (act === "undo") {
       const t = $(".lbs-toast", root);
       const fn = t && t._undo;

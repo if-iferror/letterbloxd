@@ -75,22 +75,6 @@ html.lbs-open {
   font-size: 14px;
   line-height: 1.5;
 }
-.lbs-meter {
-  width: 320px;
-  max-width: 100%;
-  height: 4px;
-  border-radius: 2px;
-  background: #2c3440;
-  overflow: hidden;
-  margin-bottom: 14px;
-}
-.lbs-meter i {
-  display: block;
-  width: 0;
-  height: 100%;
-  background: #40bcf4;
-  transition: width 0.3s;
-}
 .lbs-retry {
   all: unset;
   color: #40bcf4;
@@ -1172,24 +1156,23 @@ html.lbs-open {
 .lbs-sim-film span {
   min-width: 0;
 }
-.lbs-sim-film b {
+.lbs-sim-film :is(b, small) {
+  padding-right: 1px;
   display: -webkit-box;
   overflow: hidden;
-  color: #def;
-  font-size: 12px;
-  line-height: 1.2;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
+.lbs-sim-film b {
+  color: #def;
+  font-size: 12px;
+  line-height: 1.2;
+}
 .lbs-sim-film small {
-  display: block;
-  overflow: hidden;
   margin-top: 2px;
   color: #8ab;
   font-size: 10.5px;
   line-height: 1.25;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .lbs-sim-film:hover b {
   color: #40bcf4;
