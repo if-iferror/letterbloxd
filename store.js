@@ -117,16 +117,21 @@
   }
   const posterLimit = limiter(6);
 
-  // The store's files on GitHub. It answers 503 now and then, for seconds at a
-  // time: ask again, a little later each time. (404: there's no such file.)
-  const DATA = "https://raw.githubusercontent.com/if-iferror/letterbloxd/dev/data/";
+  // The store's files on GitHub. It turns requests away now and then, for minutes
+  // at a time, so there are three ways to one: the file itself, GitHub's API (a
+  // different door), and the copy kept from last time. With none of them, ask
+  // again, a little later each time. (404: there's no such file.)
+  const DATA = "https://raw.githubusercontent.com/if-iferror/letterbloxd/dev/data/", DATA_API = "https://api.github.com/repos/if-iferror/letterbloxd/contents/data/";
   async function getData(file, opts) {
-    for (let n = 0; n < 7; n++) {
-      if (n) await new Promise((go) => setTimeout(go, 250 * 2 ** n)); // (half a second, 1, 2, 4, 8, 16)
-      const r = await fetch(DATA + file, opts).catch(() => null);
+    const kept = await (async () => caches.open("lbni-data"))().catch(() => null);
+    for (let n = 0; n < 8; n++) {
+      if (n > 1) await new Promise((go) => setTimeout(go, 250 * 2 ** (n - 1))); // (half a second, 1, 2, 4, 8, 16)
+      const r = await (n % 2 ? fetch(`${DATA_API}${file}?ref=dev`, { ...opts, headers: { Accept: "application/vnd.github.raw" } }) : fetch(DATA + file, opts)).catch(() => null);
       if (r && r.status === 404) return null;
-      const j = r && r.ok && (await r.json().catch(() => null));
-      if (j) return j;
+      const copy = r && r.ok && kept && new Response(r.clone().body), j = r && r.ok && (await r.json().catch(() => null));
+      if (j) { if (copy) kept.put(DATA + file, copy).catch(() => {}); return j; }
+      const old = n === 1 && kept && (await kept.match(DATA + file).then((x) => x && x.json()).catch(() => null));
+      if (old) return old;
       const p = n && root && $(".lbs-loading p", root);
       if (p) p.textContent = "GitHub isn’t answering yet. Trying again…";
     }
