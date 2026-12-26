@@ -3859,8 +3859,8 @@
             const names = (part) => [...new Set([...g.querySelectorAll(`a[href*="/films/${part}/"]`)].map((a) => a.textContent.trim()).filter(Boolean))];
             return { genres: names("genre"), themes: names("theme"), minis: names("mini-theme") };
           })(),
-          // The films Letterboxd shows as similar (what people watch alongside it).
-          similar: [...new Map([...d.querySelectorAll(".related-films [data-item-slug]")].map((el) => [el.getAttribute("data-item-slug"), el.getAttribute("data-item-name") || el.getAttribute("data-item-slug")])).entries()].filter(([s]) => s && s !== slug).slice(0, 12),
+          // The films Letterboxd shows as similar (its "Related Films" are the film's own series).
+          similar: [...new Map([...d.querySelectorAll('.related-films:has(a[href$="/similar/"]) [data-item-slug]')].map((el) => [el.getAttribute("data-item-slug"), el.getAttribute("data-item-name") || el.getAttribute("data-item-slug")])).entries()].filter(([s]) => s && s !== slug).slice(0, 12),
           // Letterboxd's ids for this film, for Watched / Like / Watchlist: from
           // its own poster (the first "likeable" on the page is a review).
           ...(() => {
@@ -4063,17 +4063,17 @@
     );
   }
   // What it's like: its genres, Letterboxd's mini-themes, the store's tags, where
-  // it's from, and the films Letterboxd calls similar, each with the folder it's in.
+  // it's from, and the films Letterboxd calls similar (or the store does), each with the folder it's in.
   function bearingsHTML(slug, det) {
     const F = buildFacts(), i = F && F.idx.get(slug);
     const names = (g) => (i != null && g && g.per[i] ? g.per[i].map((n) => g.names[n]) : []);
     const genres = det.genres && det.genres.length ? det.genres : i != null ? GENRES.filter((_, b) => F.genre[i] & (1 << b)).map(([, n]) => n) : [];
     const chips = [...genres.map((t) => ["-genre", t]), ...(det.minis || []).map((t) => ["", t]), ...names(F && F.tags).slice(0, 6).map((t) => ["-tag", t]), ...names(F && F.origin).slice(0, 2).map((t) => ["-where", t])];
-    const sim = (det.similar || []).slice(0, 6);
+    const theirs = (det.similar || []).slice(0, 6), sim = theirs.length || !ui.film.det ? theirs : nearest(slug);
     return (
       (chips.length ? `<p class="lbs-fchips">${chips.map(([c, t]) => `<span class="${c}">${esc(t)}</span>`).join("")}</p>` : "") +
       (sim.length
-        ? `<div class="lbs-sim"><h4>Similar on Letterboxd</h4><div>${sim.map(([s, n]) => `<button type="button" class="lbs-sim-film" data-act="f-similar" data-slug="${esc(s)}" data-name="${esc(n)}" title="${esc(n)} · ${esc(whereIs(s))}"><img data-poster="${esc(s)}" alt=""><span><b>${esc(titleOf(n))}</b><small>${esc(whereIs(s))}</small></span></button>`).join("")}</div></div>`
+        ? `<div class="lbs-sim"><h4>${theirs.length ? "Similar on Letterboxd" : "Similar in the store"}</h4><div>${sim.map(([s, n, why]) => `<button type="button" class="lbs-sim-film" data-act="f-similar" data-slug="${esc(s)}" data-name="${esc(n)}" title="${esc(n)} · ${esc(whereIs(s))}${why ? `&#10;Both: ${esc(why)}` : ""}"><img data-poster="${esc(s)}" alt=""><span><b>${esc(titleOf(n))}</b><small>${esc(whereIs(s))}</small></span></button>`).join("")}</div></div>`
         : "")
     );
   }
@@ -5733,6 +5733,36 @@
     for (const [f, v] of [...say].sort((a, b) => b[1] - a[1])) { const s = v > 0.05 && K.X.films[f] < K.X.N / 5 && K.X.say(f), k = s && plain(s); if (s && !seen.has(k)) { seen.add(k); out.push(s); } if (out.length > 2) break; }
     const l = [...new Set(like.sort((a, b) => a[0] - b[0]).map(([, t]) => t))].slice(0, 2);
     return [...out, ...(l.length ? [`like ${l.join(", ")}`] : [])].join(" · ");
+  }
+  /* The films most like one, best first, for when Letterboxd lists none: by the
+   * traits they share (the fewer films have one, the more it says), and by what
+   * Letterboxd calls similar to the closest of them, if they speak its language.
+   * [[slug, name, what they share]]: only ones that share something particular. */
+  function nearest(slug, most = 6) {
+    const R = rules && rules.alike, X = R && traits(), i = X && X.F.idx.get(slug);
+    if (i == null) return [];
+    const { N, at, list, kind, films } = X, C = X.F.cat, K = X.kinds.length, S = new Float64Array(N);
+    if (!X.unit) { // how much of each film each of its traits is, among those of the kind
+      const say = Float64Array.from(films, (n) => Math.log(N / (n || 1))), sum = new Float64Array(K);
+      X.unit = new Float32Array(list.length); X.near = new Map();
+      for (let j = 0; j < N; j++) {
+        sum.fill(R.thin);
+        for (let a = at[j]; a < at[j + 1]; a++) sum[kind[list[a]]] += say[list[a]] ** 2;
+        for (let a = at[j]; a < at[j + 1]; a++) X.unit[a] = say[list[a]] / Math.sqrt(sum[kind[list[a]]]);
+      }
+    }
+    if (!X.near.has(i)) {
+      const val = new Float64Array(X.total), tongue = String(X.F.lang.per[i]), votes = new Map();
+      const top = (n) => { const o = []; for (let j = 0; j < N; j++) if (j !== i && (o.length < n || S[j] > S[o[n - 1]])) { let k = o.length; while (k && S[o[k - 1]] < S[j]) k--; o.splice(k, 0, j); if (o.length > n) o.pop(); } return o; };
+      for (let a = at[i]; a < at[i + 1]; a++) val[list[a]] = X.unit[a] * (R.weights[X.kinds[kind[list[a]]][0]] || 0);
+      for (let j = 0; j < N; j++) { let v = 0; for (let a = at[j]; a < at[j + 1]; a++) v += val[list[a]] * X.unit[a]; S[j] = v; }
+      const close = top(R.near), much = close.map((j) => Math.exp((S[j] - S[close[0]]) / 1.5)), all = much.reduce((a, b) => a + b, 0);
+      close.forEach((j, k) => { if (String(X.F.lang.per[j]) === tongue) ((C.sim && C.sim[j]) || NONE).forEach((x, r) => votes.set(x, (votes.get(x) || 0) + (much[k] / all) * (10 / (10 + r)))); });
+      for (const [x, v] of votes) S[x] += R.votes * Math.log1p(10 * v);
+      X.near.set(i, top(100).map((j) => [j, [...X.of(j)].filter((f) => val[f] && films[f] < N / 50 && X.say(f)).sort((a, b) => films[a] - films[b])]).filter(([, l]) => l.length));
+    }
+    const fr = lib.frOf.get(slug);
+    return X.near.get(i).map(([j, l]) => [...C.films[j].slice(0, 2), [...new Map(l.map((f) => [plain(X.say(f)), X.say(f)])).values()].slice(0, 2).join(", ")]).filter(([x]) => lib.place.has(x) && !(fr && lib.frOf.get(x) === fr)).slice(0, most);
   }
   // The films most like a folder's (everything in it), its own left out: [[film, how much]], best first.
   function likeFolder(id, K = learned()) {

@@ -1,5 +1,5 @@
 {
-  "v": 2,
+  "v": 3,
   "at": "2026-12-25",
   "store": 50,
   "genre": 30,
@@ -39,6 +39,12 @@
     "meaning": [0.53,0.7],
     "similar": [0.15,0.5]
   },
+  "alike": {
+    "thin": 20,
+    "near": 25,
+    "votes": 3,
+    "weights": {"genre":2.3,"theme":2.3,"mini":2.5,"tag":2.5,"kw":1.8,"dir":0.9,"cast":1.7,"country":2.8,"lang":3.2,"decade":2.3,"short":2,"tv":2,"anim":2.1,"aud":2.2}
+  },
   "about": {
     "v": "Goes up by one with every change that's kept. The Report says which one it was made with.",
     "store": "A trait's share of the whole store starts as its share of the catalogue, worth this many films.",
@@ -51,6 +57,7 @@
     "few": "How many votes from similar films it takes to outweigh the folders' sizes.",
     "least": "The starred films a folder needs, besides the one it's scoring, before it gives scores.",
     "rare": "Kinds of trait that count only when a film shares one with the folder.",
-    "weights": "What each kind of evidence is worth: [between the genres, between the folders inside one]. null: not used there. Fitted by tools/recalibrate.js, not by hand. (size: how many stars it has. meaning: what it stands for, which is in the plan. similar: the films Letterboxd calls similar.)"
+    "weights": "What each kind of evidence is worth: [between the genres, between the folders inside one]. null: not used there. Fitted by tools/recalibrate.js, not by hand. (size: how many stars it has. meaning: what it stands for, which is in the plan. similar: the films Letterboxd calls similar.)",
+    "alike": "How two films are compared, for the ones Letterboxd lists nothing similar to. Fitted to the lists it does have. (thin: how little a film with few traits of a kind says by them. near, votes: how many of the closest films get to pass on their own lists, and what that's worth.)"
   }
 }
