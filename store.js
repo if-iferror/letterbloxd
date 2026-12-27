@@ -270,7 +270,21 @@
     else if (!writeJSON(key, obj)) { ok = false; try { localStorage.setItem(key, JSON.stringify({ _idb: true, _at: obj._at })); } catch {} }
     clearTimeout(bigTimers[key]);
     bigTimers[key] = setTimeout(() => idbPut(`ls:${key}`, obj || null).catch(() => {}), ok ? 600 : 0);
+    keepSpare(key);
     return true;
+  }
+  /* A spare copy of both, in the extension's own storage (bridge.js), where
+   * clearing your browsing data doesn't reach. It's saved a few seconds after
+   * the last change, and only once the one there has been read (spares has its
+   * key): an emptied store must never be saved over it. */
+  const spares = new Map(), spareTimers = {}; // key -> when the copy there was made
+  function keepSpare(key, wait = 4000) {
+    if (!spares.has(key)) return;
+    clearTimeout(spareTimers[key]);
+    spareTimers[key] = setTimeout(() => {
+      const obj = key === HOUSE_KEY ? houseLocal : { ...mine, logoPicks }, at = (obj && obj._at) || Date.now();
+      ext("keep", { key, at, json: JSON.stringify(obj) }).then(() => at, () => 0).then((t) => { spares.set(key, t); if (root) renderEditBar(); });
+    }, wait);
   }
   async function adoptSaved(key, clash) {
     if (!savedLoad) return; // (the store hasn't opened in this tab: it reads the latest when it does)
@@ -295,13 +309,16 @@
   }
   window.addEventListener("storage", (e) => { if (e.key === MINE_KEY || e.key === HOUSE_KEY) adoptSaved(e.key); });
   async function restoreBig(key, cur) {
-    try {
-      const saved = await idbGet(`ls:${key}`);
-      // >= : when localStorage only holds the "it's in IndexedDB" marker, the
-      // two carry the same timestamp, and the IndexedDB copy is the real one.
-      if (saved && ((cur && cur._idb) || (saved._at || 0) >= ((cur && cur._at) || 0))) return saved;
-    } catch {}
-    return cur && cur._idb ? null : cur;
+    const at = (x) => (x && x._at) || 0, saved = await idbGet(`ls:${key}`).catch(() => null);
+    // >= : when localStorage only holds the "it's in IndexedDB" marker, the
+    // two carry the same timestamp, and the IndexedDB copy is the real one.
+    const here = saved && ((cur && cur._idb) || at(saved) >= at(cur)) ? saved : cur && cur._idb ? null : cur;
+    const spare = BUILD_TAB ? null : await ext("kept", { key, at: at(here) }).catch(() => null);
+    if (!spare) return here;
+    spares.set(key, spare.at);
+    if (!spare.json || spare.json === "null") { if (at(here) > spare.at) keepSpare(key); return here; }
+    openNote = "This browser had lost your store, so it’s back from the spare copy.";
+    return JSON.parse(spare.json);
   }
 
   /* What everyone has changed (the store's shared edits), folded by the
@@ -382,7 +399,7 @@
   }
   async function restoreSaved() {
     const m = await restoreBig(MINE_KEY, mine);
-    if (m && m !== mine) mine = { ...blankMine(), ...m };
+    if (m && m !== mine) { const { logoPicks: picks, ...rest } = m; mine = { ...blankMine(), ...rest }; Object.assign(logoPicks, { ...picks, ...logoPicks }); }
     // a marker with nothing behind it (IndexedDB unreadable): don't save over it
     mineReady = !mine._idb;
     delete mine._idb;
@@ -390,6 +407,7 @@
     if (mine.lv) { Object.assign(lv, lvSaved()); libUI.noFilter = !!mine.lv.noFilter; if (Array.isArray(mine.lv.path) && mine.lv.path.length) libUI.path = mine.lv.path.slice(); }
     houseLocal = await restoreBig(HOUSE_KEY, houseLocal);
     synced[HOUSE_KEY] = Math.max((houseLocal && houseLocal._at) || 0, savedAt(HOUSE_KEY));
+    if (openNote) { saveMine(); persist(HOUSE_KEY, houseLocal); writeJSON(LOGO_PICK_KEY, logoPicks); }
     await mergeMineIntoHouse();
   }
   // Films whose address has changed on Letterboxd (the catalogue's `was`): what
@@ -425,9 +443,9 @@
     persist(HOUSE_KEY, houseLocal);
     mine.place = {}; mine.cats = {}; mine.subs = {}; mine.held = []; mine.merged = Date.now();
     saveMine();
-    mergedNote = `Merged your shelves into one store: ${fmt(Object.keys(H.place).length)} films placed.`;
+    openNote = `Merged your shelves into one store: ${fmt(Object.keys(H.place).length)} films placed.`;
   }
-  let mergedNote = "";
+  let openNote = ""; // said when the store opens
   // Films kept out of the store: the ones you've removed, those off Letterboxd, and
   // a banned studio's or director's (as the catalogue credits them), bar any you've filed.
   let banned = {}; // (their films: looked up once per catalogue and list of bans)
@@ -983,7 +1001,7 @@
       Promise.all([loadCatalogue(), loadSaved()]).then(() => {
         if (catalogue) { followRenames(); stock = stockFromCatalogue(); defaults = null; lib = null; }
         if (root && !root.hidden) render();
-        if (mergedNote) { setTimeout(() => toast(mergedNote), 800); mergedNote = ""; }
+        if (openNote) { setTimeout(toast, 800, openNote); openNote = ""; }
       });
     }
     root.classList.toggle("lbs-nodates", !!mine.noDates);
@@ -2623,6 +2641,7 @@
     if (n === 0 || n === "") delete logoPicks[slug];
     else logoPicks[slug] = n;
     writeJSON(LOGO_PICK_KEY, logoPicks);
+    keepSpare(MINE_KEY);
     shareEdit("logo", slug, n === -1 ? "plain" : typeof n === "string" ? n : null);
     const e = logoEntry(slug);
     const list = readJSON(SUGGEST_KEY, []).filter((s) => !(s.type === "logo" && s.slug === slug));
@@ -6660,9 +6679,9 @@
     if (!bar) return;
     bar.hidden = !edit.on;
     if (!edit.on) return;
-    const pending = !!houseLocal;
+    const pending = !!houseLocal, spare = spares.get(HOUSE_KEY);
     bar.innerHTML =
-      `<b>Dev mode</b><span>${pending ? "Unpublished changes in this browser" : "No changes yet"}</span>` +
+      `<b>Dev mode</b><span title="A second copy of your store, kept where clearing your browsing data doesn’t reach.">${!pending ? "No changes yet" : spare ? `Spare copy saved ${new Date(spare).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : "No spare copy yet"}</span>` +
       `<button type="button" data-act="h-undo"${edit.undo.length ? "" : " disabled"}>Undo</button>` +
       `<button type="button" data-act="h-save"${pending ? "" : " disabled"}>Download plan</button>${filePick("Load…")}` +
       `<button type="button" data-act="h-report" title="How often the scores agree with your stars. Save it to have the scores recalibrated.">Report</button>` +
