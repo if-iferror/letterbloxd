@@ -515,10 +515,12 @@
   // (a placement is only ever replaced, never changed inside, so the copies share them)
   const copyHouse = ({ place, ...rest }) => fullHouse({ ...clone(rest), place: { ...place } });
   function houseEdit(label, fn) {
-    const prev = house(), wasNull = !houseLocal;
+    const prev = house(), wasNull = !houseLocal, frs = { ...franchises() };
     houseLocal = copyHouse(prev);
     fn(houseLocal);
-    edit.undo.push(houseDiff(prev, houseLocal, wasNull));
+    const now = franchises(), step = houseDiff(prev, houseLocal, wasNull);
+    step.frs = Object.keys({ ...frs, ...now }).filter((id) => frs[id] !== now[id]).map((id) => [id, frs[id]]); // (replaced, never changed inside)
+    edit.undo.push(step);
     // at most 40 steps, and no more than ~150,000 remembered placements in all
     const size = (d) => (d.place ? Object.keys(d.place).length : 0) + 1;
     while (edit.undo.length > 1 && (edit.undo.length > 40 || edit.undo.reduce((n, d) => n + size(d), 0) > 150000)) edit.undo.shift();
@@ -530,6 +532,7 @@
   function undoHouse() {
     if (!edit.undo.length) return;
     const d = edit.undo.pop();
+    for (const [id, f] of d.frs) setFranchise(id, f);
     if (d.wasNull) houseLocal = null;
     else {
       const H = copyHouse(house());
@@ -6366,7 +6369,7 @@
       `</ol>` +
       `<label class="lbs-fr-find">${ICON_SEARCH}<input type="search" class="lbs-fr-q" placeholder="Add a film from anywhere in the store…" autocomplete="off"></label><ul class="lbs-fr-results" hidden></ul>` +
       stickerHTML(fr) +
-      `<div class="lbs-fr-foot">${fr.id ? '<button type="button" class="lbs-sp-link" data-act="fr-delete">Undo franchise</button>' : "<span></span>"}<button type="button" class="lbs-sp-move" data-act="fr-save"${fr.films.length > 1 ? "" : " disabled"}>Save franchise</button></div>` +
+      `<div class="lbs-fr-foot">${fr.id ? `<button type="button" class="lbs-sp-link" data-act="fr-apart" data-fr="${esc(fr.id)}">Unfranchise</button>` : "<span></span>"}<button type="button" class="lbs-sp-move" data-act="fr-save"${fr.films.length > 1 ? "" : " disabled"}>Save franchise</button></div>` +
       `</div>`;
     box.hidden = false;
     typed();
@@ -6418,32 +6421,39 @@
       const taken = new Set(fr.films.map(([x]) => x));
       for (const [oid, o] of Object.entries(allFranchises())) if (oid !== id && o.films.some(([x]) => taken.has(x))) putFranchise(oid, { ...o, films: o.films.filter(([x]) => !taken.has(x)) });
     }
-    if (!fr || fr.films.length < 2) {
-      if (((catalogue && catalogue.fr) || []).some(([x]) => x === id)) franchises()[id] = { name: "", films: [] };
-      else delete franchises()[id];
-      shareEdit("franchise", id, null);
+    const known = ((catalogue && catalogue.fr) || NONE).some(([x]) => x === id) || shared.franchises[id];
+    setFranchise(id, fr && fr.films.length > 1 ? { name: fr.name, films: fr.films, ...(fr.color ? { color: fr.color } : {}), ...(fr.logo ? { logo: fr.logo } : {}) } : known ? { name: "", films: [] } : null);
+  }
+  function setFranchise(id, f) {
+    if (f) franchises()[id] = f;
+    else delete franchises()[id];
+    shareEdit("franchise", id, f && f.films.length ? { name: f.name, films: f.films.map(([x]) => x), color: f.color || null, logo: f.logo || null } : null);
+  }
+  /* Films leave their franchises. Every film of those stays in the folder it
+   * shows in, the ones that were only there for the franchise too. */
+  function leaveFranchises(H, films) {
+    const out = new Set(films.map(([x]) => x));
+    for (const [id, fr] of Object.entries(lib.frs)) {
+      if (!fr.films.some(([x]) => out.has(x))) continue;
+      for (const [x, n] of fr.films) { const at = lib.place.get(x); if (at && at !== UNCAT_SUB && (H.place[x] || NONE)[0] !== at) H.place[x] = spot(at, lib.names.get(x) || n); }
+      putFranchise(id, { ...fr, films: fr.films.filter(([x]) => !out.has(x)) });
     }
-    else {
-      franchises()[id] = { name: fr.name, films: fr.films, ...(fr.color ? { color: fr.color } : {}), ...(fr.logo ? { logo: fr.logo } : {}) };
-      shareEdit("franchise", id, { name: fr.name, films: fr.films.map(([x]) => x), color: fr.color || null, logo: fr.logo || null });
-    }
-    saveMine();
+  }
+  function unfranchise(id) {
+    const { name, films } = lib.frs[id];
+    houseEdit(`Unfranchised ${name}. Its films stay where they are.`, (H) => leaveFranchises(H, films));
   }
   function saveFranchise() {
     const fr = ui.fr;
     fr.name = fr.name.trim() || titleOf(fr.films[0][1]);
-    putFranchise(fr.id || `fr-${slugify(fr.name)}-${Date.now().toString(36)}`, fr);
     ui.fr = null;
     renderFranchise();
-    refresh();
-    toast(`Saved “${fr.name}”: ${fr.films.length} films kept together on the shelf.`);
+    houseEdit(`Saved “${fr.name}”: ${fr.films.length} films kept together on the shelf.`, () => putFranchise(fr.id || `fr-${slugify(fr.name)}-${Date.now().toString(36)}`, fr));
   }
   function renameFranchise(fid, name) {
     const fr = allFranchises()[fid];
     if (!fr) return;
-    putFranchise(fid, { ...fr, name });
-    refresh();
-    toast(`Renamed to “${name}”.`);
+    houseEdit(`Renamed to “${name}”.`, () => putFranchise(fid, { ...fr, name }));
   }
 
   // Requests and shared edits: kept here, and sent to the store's log.
@@ -6537,11 +6547,6 @@
     box.hidden = false;
     box._yes = box._no = null;
     box._frm = { films, target, extra, opts: { ...opts, fr: true } };
-  }
-  // Take films out of whatever franchises they're in (a franchise left with one film is undone).
-  function franchiseRemove(slugs) {
-    const out = new Set(slugs);
-    for (const [fid, fr] of Object.entries(allFranchises())) if (fr.films.some(([x]) => out.has(x))) putFranchise(fid, { ...fr, films: fr.films.filter(([x]) => !out.has(x)) });
   }
 
   // Films let go on the wall: into the section they're over, asked first.
@@ -6920,7 +6925,12 @@
     const on = (sel) => e.target.closest(sel);
     if (e.shiftKey || e.metaKey || e.ctrlKey || e.altKey || on("input, select, textarea, a, .lbs-ctx, .lbs-menu")) return null;
     // (one of several picked films brings the others along)
-    const films = (slugs, picked) => (slugs.length ? { kind: "films", films: withNames(picked && slugs.every((x) => picked.has(x)) ? [...picked.keys()].filter((x) => lib.place.has(x)) : slugs) } : null);
+    const films = (slugs, picked) => {
+      if (!slugs.length) return null;
+      const l = withNames(picked && slugs.every((x) => picked.has(x)) ? [...picked.keys()].filter((x) => lib.place.has(x)) : slugs), fid = lib.frOf.get(slugs[0]);
+      // (apart: taken from inside their franchise, in its folder or its open row)
+      return { kind: "films", films: l, apart: !!on('[data-colid^="fr:"], .lbs-lv-row.-member') && l.every(([x]) => lib.frOf.get(x) === fid) };
+    };
     const piece = on(".lbs-tray .lbs-piece"), nth = on(".lbs-fr-list li"), row = on(".lbs-lv-row"), film = on(".lbs-lib-film"), fold = on(".lbs-library .lbs-folder"), fr = on("[data-fr]");
     if (piece) return { kind: "piece", cid: piece.dataset.cid, from: "tray" };
     if (nth) return { kind: "order", nth: +nth.dataset.i };
@@ -7064,9 +7074,9 @@
       return renderFranchise();
     }
     if (d.ids) return to ? moveFolders(d.ids, to) : L ? reorderGenres(d.id, L.before) : null;
-    if (to) return to === "@inv" ? holdFilms(d.films) : moveFilms(d.films, to, { hand: true });
+    if (to) return to === "@inv" ? holdFilms(d.films) : moveFilms(d.films, to, { hand: true, apart: d.apart });
     if (L && L.fid) { releaseFilms(d.films); return frInsert(L.fid, d.films, L.before); }
-    if (L) return moveFilms(d.films, L.id, { hand: true });
+    if (L) return moveFilms(d.films, L.id, { hand: true, apart: d.apart });
     if (!hint) return;
     if (hint.pile) return moveFilms(d.films, UNCAT);
     if (!edit.on || d.films.length > 1) return browseDrop(d.films, hint);
@@ -7212,7 +7222,8 @@
   /* Where in a list a drop would land, shown as a line: in a franchise (its
    * window, or its folder) and among the genres, exactly where you let go; in
    * any other folder at the film's alphabetical place, which is where it will
-   * sit. Not in the folder it's already in. */
+   * sit. Not in the folder it's already in, unless it's coming out of a
+   * franchise there. */
   function lineAt(d, under) {
     const list = under && under.closest(".lbs-fr-list"), col = under && under.closest(".lbs-library .lbs-lib-col[data-colid]");
     const rows = (sel) => [...(list || col).querySelectorAll(sel)];
@@ -7225,7 +7236,7 @@
     if (!d.films || !cid) return null;
     if (cid.startsWith("fr:")) return { col, fid: cid.slice(3), ...gap(rows(".lbs-lib-film")) };
     const to = landingSub(cid);
-    if (d.films.every(([x]) => lib.place.get(x) === to)) return null;
+    if (!d.apart && d.films.every(([x]) => lib.place.get(x) === to)) return null;
     const rs = rows(".lbs-lib-film"), at = rs.find((r) => titleCmp(r.dataset.name || "", d.films[0][1] || "") > 0);
     return { col, id: cid, row: at || rs[rs.length - 1] || null, after: !at };
   }
@@ -7244,10 +7255,9 @@
     const rest = fr.films.filter(([x]) => !moving.has(x));
     let at = beforeSlug ? rest.findIndex(([x]) => x === beforeSlug) : rest.length;
     if (at < 0) at = rest.length;
-    putFranchise(fid, { ...fr, films: [...rest.slice(0, at), ...films.map(([x, n]) => [x, lib.names.get(x) || n]), ...rest.slice(at)] });
-    refresh();
     const added = films.filter(([x]) => !fr.films.some(([y]) => y === x)).length;
-    toast(added ? `Added ${added === 1 ? `‘${titleOf(films[0][1])}’` : `${fmt(added)} films`} to ${fr.name}.` : `Reordered ${fr.name}.`);
+    houseEdit(added ? `Added ${added === 1 ? `‘${titleOf(films[0][1])}’` : `${fmt(added)} films`} to ${fr.name}.` : `Reordered ${fr.name}.`,
+      () => putFranchise(fid, { ...fr, films: [...rest.slice(0, at), ...films.map(([x, n]) => [x, lib.names.get(x) || n]), ...rest.slice(at)] }));
   }
   // Pick a folder's row, or unpick it; with range, everything from the last one picked to this.
   function pickRow(key, side, range) {
@@ -7381,10 +7391,16 @@
 
   // `films` = [[slug, name]]; `target` = any folder id. opts.hand: you chose
   // the folder yourself, so one film (or one franchise) moved there is starred;
-  // a batch, or a folder the store suggested, isn't.
+  // a batch, or a folder the store suggested, isn't. opts.apart: dragged out of
+  // its franchise's folder; opts.out: they leave their franchises.
   function moveFilms(films, target, opts = {}) {
     const sub = landingSub(target);
     if (!sub || !films.length) return;
+    // Into the folder the franchise is in: it only leaves the franchise.
+    if (opts.apart && films.every(([x]) => lib.place.get(x) === sub)) {
+      const fr = frFor(films[0][0]);
+      return films.length === slugsOf(`fr:${fr.id}`).length ? unfranchise(fr.id) : houseEdit(`${callThem(films)} ${films.length === 1 ? "is" : "are"} out of ${fr.name}.`, (H) => leaveFranchises(H, films));
+    }
     // Moving part of a franchise: ask (move all of it, or take these out of it).
     if (!opts.fr && lib.frOf) {
       const inSet = new Set(films.map(([x]) => x));
@@ -7400,6 +7416,7 @@
     if (toHouse()) {
       const star = opts.hand && sub !== UNCAT_SUB && new Set(films.map(([x]) => unitKey(x))).size === 1;
       return houseEdit(`${callThem(films)} → ${fullPath(sub)}${star ? " ★" : ""}`, (H) => {
+        if (opts.out) leaveFranchises(H, films);
         const moving = new Set(films.map(([slug]) => slug));
         H.held = H.held.filter(([x]) => !moving.has(x));
         for (const [slug, name] of films) { H.place[slug] = spot(sub, name, star); if (H.removed) delete H.removed[slug]; }
@@ -7483,7 +7500,7 @@
     const star = filed.length ? b("star", `${filed.every(isStar) ? "Unstar" : "★ Star"} ${filed.length === 1 ? "it" : "them"}`) : "";
     const html = many
       ? `<b>${frId ? `${esc(lib.frs[frId].name)} · ` : ""}${fmt(group.length)} films</b>` +
-        (frId ? `<button type="button" role="menuitem" data-act="fr-open" data-fr="${esc(frId)}">Open franchise</button>` : group.length > 1 ? b("fr-new", "Create franchise") : "") +
+        (frId ? `<button type="button" role="menuitem" data-act="fr-open" data-fr="${esc(frId)}">Open franchise</button><button type="button" role="menuitem" data-act="fr-apart" data-fr="${esc(frId)}">Unfranchise</button>` : group.length > 1 ? b("fr-new", "Create franchise") : "") +
         (many === "lib"
           ? b("lib-mmove", "Move to…") + star + b("lib-mhold", "Add to inventory") + (ONE_STORE ? b("lib-mremove", "Remove from store") : "") + b("lib-mnone", "Deselect all")
           : b("lv-move", "Move to…") + star + b("lv-hold", "Add to inventory") + b("lv-uncat", "Uncategorize") + (ONE_STORE ? b("lv-remove", "Remove from store") : "") + b("lv-clear", "Deselect all"))
@@ -7812,13 +7829,12 @@
         const box = $(".lbs-ask", root), m = box._frm;
         box.hidden = true; box._frm = null;
         if (!m) return;
-        if (act === "frm-out") { franchiseRemove(m.films.map(([x]) => x)); buildLibrary(); return moveFilms(m.films, m.target, m.opts); }
-        return moveFilms([...m.films, ...m.extra], m.target, m.opts);
+        return act === "frm-out" ? moveFilms(m.films, m.target, { ...m.opts, out: true }) : moveFilms([...m.films, ...m.extra], m.target, m.opts);
       }
       if (act === "find-who") return openWho(btn.dataset.k);
       if (act === "fr-open") { closeFilm(); $(".lbs-find-list", root).hidden = true; $(".lbs-card", root).hidden = true; return openFranchiseById(btn.dataset.fr); }
       if (act === "fr-logo") { ui.fr.logo = btn.dataset.path; return renderFranchise(); }
-      if (act === "fr-delete") { putFranchise(ui.fr.id, null); ui.fr = null; renderFranchise(); refresh(); return toast("Franchise undone."); }
+      if (act === "fr-apart") { closeFilmMenu(); deselectAll(); ui.fr = null; renderFranchise(); return unfranchise(btn.dataset.fr); }
       if (act === "req-remove-this") return requestRemoval("film", fs, titleOf(fn));
       if (act === "req-remove") { $(".lbs-sortpick", root).hidden = true; return requestRemoval("section", id, nameOf(id)); }
       if (act === "req-add") { e.stopPropagation(); return requestAddition(fs, fn, btn); }
